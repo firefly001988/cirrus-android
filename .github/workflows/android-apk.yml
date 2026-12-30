@@ -1,0 +1,123 @@
+name: Android APK
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: 'APK variant (auto uses release when signing is configured)'
+        type: choice
+        options: [auto, debug, release]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Choose build variant
+        id: build
+        env:
+          REQUEST: ${{ inputs.variant || 'auto' }}
+          HAS_STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          flags=("$HAS_STORE" "$HAS_STORE_PASSWORD" "$HAS_ALIAS" "$HAS_KEY_PASSWORD")
+          if [[ "$REQUEST" == debug ]]; then
+            variant=debug
+          elif [[ "${flags[*]}" == "true true true true" ]]; then
+            variant=release
+          elif [[ "$REQUEST" == auto && "${flags[*]}" == "false false false false" ]]; then
+            variant=debug
+            echo "::notice::No signing secrets configured. Building a debug APK."
+          else
+            echo "::error::Release requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Test and build APK
+        env:
+          VARIANT: ${{ steps.build.outputs.variant }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/apksigner" ]]; then
+            sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          fi
+          ./gradlew --no-daemon -Pcirrus.unsignedRelease=true ":app:test${VARIANT^}UnitTest" ":app:assemble${VARIANT^}"
+
+      - name: Sign release APK
+        if: steps.build.outputs.variant == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/cirrus.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+            --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out app/build/outputs/apk/release/app-release.apk \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: Verify signature and prepare downloads
+        id: package
+        env:
+          VARIANT: ${{ steps.build.outputs.variant }}
+        run: |
+          set -euo pipefail
+          dir="app/build/outputs/apk/$VARIANT"
+          apk="$dir/app-$VARIANT.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk"
+          version=$(jq -er '.elements[0].versionName' "$dir/output-metadata.json")
+          [[ "$version" =~ ^[a-zA-Z0-9._+-]+$ ]]
+          name="Cirrus-Android-${version%-debug}-$VARIANT"
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp "$apk" "$RUNNER_TEMP/apk/$name.apk"
+          cd "$RUNNER_TEMP/apk"
+          sha256sum "$name.apk" > "$name.apk.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "Verified **$name.apk** · SHA-256 \`$(cut -d ' ' -f 1 "$name.apk.sha256")\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            ${{ runner.temp }}/apk/*.apk
+            ${{ runner.temp }}/apk/*.apk.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

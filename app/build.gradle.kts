@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,18 +13,37 @@ android {
     defaultConfig {
         applicationId = "dev.cirrus.port"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        minSdk = 26
+        minSdk = 26 // Android 8.0
         targetSdk = 34
         versionCode = 48
         versionName = "1.20.27"
         vectorDrawables.useSupportLibrary = true
     }
 
+    // Actions signs the finished APK with apksigner outside the Gradle process.
+    val unsignedRelease = providers.gradleProperty("cirrus.unsignedRelease").orNull == "true"
+    val signingFile = rootProject.file("keystore.properties")
+    if (!unsignedRelease && signingFile.isFile) {
+        val local = Properties().apply { signingFile.reader(Charsets.UTF_8).use { load(it) } }
+        fun required(name: String) = local.getProperty(name)?.takeIf { it.isNotBlank() }
+            ?: error("Missing $name in keystore.properties")
+        signingConfigs.create("localRelease") {
+            storeFile = rootProject.file(required("storeFile"))
+            storePassword = required("storePassword")
+            keyAlias = required("keyAlias")
+            keyPassword = required("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = when {
+                unsignedRelease -> null
+                signingFile.isFile -> signingConfigs.getByName("localRelease")
+                else -> signingConfigs.getByName("debug")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

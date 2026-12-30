@@ -4,6 +4,11 @@ local.properties
 **/build/
 *.iml
 *.keystore
+*.jks
+*.p12
+*.pfx
+*.keystore.b64
+*.jks.b64
 keystore.properties
 captures/
 .externalNativeBuild/
