@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android colours the monochrome layer. Trace the same inclined sleeve,
+     record and C badge in the original artwork's 256 px coordinate space. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="24.84" android:translateY="24.84"
+        android:scaleX="0.2278125" android:scaleY="0.2278125">
+        <path android:fillColor="#FF000000"
+            android:pathData="M46,61L186,36Q204,33 207,51L219,121L200,121A64,64 0,1 0,122 188L132,210L74,220Q56,223 53,205L28,84Q25,65 46,61Z" />
+        <path android:fillColor="#FF000000" android:fillType="evenOdd"
+            android:pathData="M160,121A25,25 0,1 0,131 150L142,131Q147,122 160,121Z M135,118A8,8 0,1 0,135 134A8,8 0,1 0,135 118" />
+        <path android:fillColor="#FF000000" android:fillType="evenOdd"
+            android:pathData="M166,132H198Q207,132 212,140L229,168Q234,177 229,186L212,214Q207,222 198,222H166Q157,222 152,214L135,186Q130,177 135,168L152,140Q157,132 166,132Z M205,158A29,29 0,1 0,205 196L195,187A16,16 0,1 1,195 167Z" />
+    </group>
+</vector>

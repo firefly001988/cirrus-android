@@ -1,0 +1,180 @@
+package dev.cirrus.port.ui
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import dev.cirrus.port.MainActivity
+import dev.cirrus.port.captureDeviceFrame
+import dev.cirrus.port.data.LyricLine
+import dev.cirrus.port.data.LyricMode
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class LyricReadingTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private var position by mutableLongStateOf(0L)
+    private var font by mutableIntStateOf(24)
+    private var mode by mutableStateOf(LyricMode.Original)
+    private val sought = mutableListOf<Long>()
+    private val viewport get() = ui.onNodeWithTag("lyric-viewport")
+    private fun line(index: Int) = ui.onNodeWithContentDescription("第 ${index} 行")
+    private fun render(rows: List<LyricLine>, effects: Boolean = true, contrast: Boolean = false) {
+        ui.runOnUiThread {
+            with(ui.activity.window) {
+                val bars = WindowCompat.getInsetsController(this, decorView)
+                bars.isAppearanceLightStatusBars = false
+                bars.isAppearanceLightNavigationBars = false
+            }
+            ui.activity.setContent {
+                CompositionLocalProvider(LocalAdvancedEffects provides effects, LocalHighTextContrast provides contrast) {
+                    CirrusTheme(darkTheme = true) {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF202532)).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                            GlidyLyrics(
+                                rows, font, mode, position, false, { sought += it },
+                                Modifier.align(Alignment.Center).size(420.dp, 360.dp).testTag("lyric-viewport"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+    }
+    private fun frame(name: String, ms: Long) {
+        ui.mainClock.advanceTimeBy(ms)
+        ui.captureDeviceFrame(name, "reading")
+    }
+    private fun rows(timed: Boolean, count: Int = 120) = List(count) {
+        LyricLine(if (timed) it * 1000L else -1L, "第 ${it} 行", durationMs = if (it == 12) 2000L else 1000L)
+    }
+
+    @Test fun documentStartsAtTheTopWithoutSeekActionsAndKeepsTheReadingPosition() {
+        position = 42_000L
+        render(rows(timed = false))
+        line(0).assertIsDisplayed().assertHasNoClickAction()
+        line(119).assertDoesNotExist()
+        val document = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            hasAnyAncestor(hasTestTag("lyric-viewport")))
+        document.performSemanticsAction(SemanticsActions.ScrollToIndex) { assertTrue(it(34)) }
+        ui.waitForIdle()
+        line(34).assertIsDisplayed().assertHasNoClickAction()
+        viewport.performTouchInput { click(center) }
+        frame("document", 2500L)
+        line(34).assertIsDisplayed()
+        line(0).assertDoesNotExist()
+        ui.runOnIdle { font = 32 }
+        ui.waitForIdle()
+        line(34).assertIsDisplayed()
+        document.performSemanticsAction(SemanticsActions.RequestFocus)
+        document.assertIsFocused().performKeyInput { pressKey(Key.MoveHome) }
+        ui.waitForIdle()
+        line(0).assertIsDisplayed()
+        assertTrue(sought.isEmpty())
+    }
+
+    @Test fun glideKeepsBothVoicesAndUsesThePresentedCoordinatesForSeek() {
+        position = 12_200L
+        render(rows(timed = true, count = 400))
+        line(12).assertIsSelected()
+        line(13).assertIsNotSelected()
+        val before = line(12).fetchSemanticsNode().boundsInRoot.top
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { position = 13_060L }
+            frame("duet", 352)
+            line(12).assertIsSelected()
+            line(13).assertIsSelected()
+            assertEquals(before, line(12).fetchSemanticsNode().boundsInRoot.top, 1f)
+            ui.runOnIdle { position = 16_020L }
+            frame("glide", 176)
+            line(16).assertIsSelected()
+            val displayed = line(13).fetchSemanticsNode().boundsInRoot.center
+            val area = viewport.fetchSemanticsNode().boundsInRoot
+            assertTrue(area.contains(displayed))
+            viewport.performTouchInput { click(displayed - area.topLeft) }
+            ui.mainClock.advanceTimeBy(32)
+            assertEquals(listOf(13_000L), sought)
+            frame("glide-settled", 1620)
+            assertEquals(before, line(16).fetchSemanticsNode().boundsInRoot.top, 1.5f)
+            line(300).assertDoesNotExist()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun touchAndWheelPauseFollowingThenReturnToTheLatestTimestamp() {
+        position = 3000L
+        render(rows(timed = true))
+        ui.mainClock.autoAdvance = false
+        try {
+            viewport.performTouchInput { swipeUp() }
+            ui.mainClock.advanceTimeBy(96)
+            ui.runOnIdle { position = 64_000L }
+            frame("touch-preview", 1450)
+            line(64).assertDoesNotExist()
+            frame("follow-resumed", 2000)
+            line(64).assertIsDisplayed().assertIsSelected()
+            viewport.performMouseInput {
+                enter(center)
+                scroll(4f)
+                exit()
+            }
+            ui.mainClock.advanceTimeBy(384)
+            line(64).assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(3536)
+            line(64).assertIsDisplayed().assertIsSelected()
+            assertTrue(sought.isEmpty())
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun longBilingualSeeksAndReversalsReturnToTheSameVisualAnchor() {
+        val rows = List(480) { index ->
+            val short = index % 10 == 0
+            val label = if (short) "标记 $index" else "区间 $index " + "长句排版测试 ".repeat(index % 6 + 3)
+            val note = if (short) "注释" else "第二行也可以自然换行 ".repeat(index % 3 + 1)
+            LyricLine(index * 1000L, label, note, durationMs = 1000L)
+        }
+        mode = LyricMode.Translation
+        position = 80_000L
+        render(rows)
+        fun marker(i: Int) = ui.onNodeWithContentDescription("标记 $i\n注释")
+            .assertIsDisplayed().assertIsSelected().fetchSemanticsNode().boundsInRoot
+        val target = marker(80)
+        for (i in listOf(390, 160, 430, 80)) {
+            ui.runOnIdle { position = i * 1000L }
+            ui.waitForIdle()
+            val result = marker(i)
+            assertEquals("The anchor moved on the way to $i", target.center.y, result.center.y, 2.5f)
+            assertEquals(target.height, result.height, 1.5f)
+        }
+        frame("wrapped-return", 160)
+        val area = viewport.fetchSemanticsNode().boundsInRoot
+        viewport.performTouchInput { click(target.center - area.topLeft) }
+        assertEquals(listOf(80_000L), sought)
+    }
+
+    @Test fun highContrastAndTranslationRetainLabelsWithoutMotion() {
+        mode = LyricMode.Translation
+        position = 4000L
+        render(rows(true).mapIndexed { i, row -> row.copy(translation = "说明 ${i}") }, effects = false, contrast = true)
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle { position = 82_000L }
+            frame("reading-contrast", 80)
+            ui.onNodeWithContentDescription("第 82 行\n说明 82").assertIsDisplayed().assertIsSelected().performClick()
+            assertEquals(listOf(82_000L), sought)
+            line(4).assertDoesNotExist()
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+}

@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+local.properties
+**/build/
+*.iml
+*.keystore
+keystore.properties
+captures/
+.externalNativeBuild/
+.cxx/
+screenshot
+.kotlin
+dist
+docs
+HANDOFF.md
+NOTICE.md
