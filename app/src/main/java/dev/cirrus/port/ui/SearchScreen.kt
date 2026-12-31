@@ -476,6 +476,7 @@ internal fun SearchResultsScreen(
                     }
                     MotionColumn(
                         state = list,
+                        scrollAnchor = pageScrollAnchor(headerHeight),
                         modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
                         contentPadding = PaddingValues(
                             start = SEARCH_TITLE_INSET, end = SEARCH_TITLE_INSET, top = top, bottom = PlayerBarReserve,

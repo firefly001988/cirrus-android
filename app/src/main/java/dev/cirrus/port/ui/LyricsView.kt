@@ -1,7 +1,6 @@
 package dev.cirrus.port.ui
 
 import android.os.SystemClock
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
@@ -32,6 +31,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -45,14 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.State
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
@@ -91,10 +93,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import dev.cirrus.port.CirrusViewModel
 import dev.cirrus.port.data.LyricFragment
 import dev.cirrus.port.data.LyricLine
 import dev.cirrus.port.data.LyricMode
+import dev.cirrus.port.data.LyricSource
+import dev.cirrus.port.data.LyricStyle
 import dev.cirrus.port.data.secondaryText
 import dev.cirrus.port.R
 import kotlin.math.ceil
@@ -143,10 +148,6 @@ const val LYRIC_TRANSLATION_SCALE = 0.7f
  */
 internal val COMPOSITION_EASING = CubicBezierEasing(0.41f, 0.52f, 0f, 0.94f)
 
-/** `LyricLineControl.OnPlaybackPositionUpdated`: `prog + 200` and a 200 ms keyframe. */
-private const val KARAOKE_LEAD_MS = 200L
-private const val KARAOKE_DURATION_MS = 200
-
 /** `LyricsScroller.resumeFollowingDelay` / Mac's 2 s auto-resume. */
 private const val RESUME_FOLLOWING_MS = 2000L
 
@@ -170,6 +171,8 @@ fun GlidyLyrics(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     wordHighlighting: Boolean = true,
+    style: LyricStyle = LyricStyle.Word,
+    source: LyricSource? = null,
 ) {
     if (lines.isEmpty()) return
     val density = LocalDensity.current
@@ -185,13 +188,17 @@ fun GlidyLyrics(
     val smoothPosition = remember(clock) { mutableLongStateOf(position) }
     // Re-anchor on seek, pause, resume and each player tick. A paused lyric
     // must not keep polling or drift by the time spent paused.
-    LaunchedEffect(clock, position, isPlaying, effects) {
-        smoothPosition.longValue = position
+    val frameSync = wordHighlighting && remember(clock) { lines.any { it.fragments.isNotEmpty() } }
+    LaunchedEffect(clock, position, isPlaying, effects, frameSync) {
+        val tickAt = SystemClock.uptimeMillis()
+        // A slightly late service tick should not lower a syllable we just lifted.
+        val previous = smoothPosition.longValue
+        val floor = if (isPlaying && effects && frameSync && previous - position in 1L..80L) previous else position
+        smoothPosition.longValue = floor
         if (clock.timed && isPlaying && effects) {
-            val tickAt = SystemClock.uptimeMillis()
             while (isActive) {
-                delay(33L)
-                smoothPosition.longValue = position + (SystemClock.uptimeMillis() - tickAt)
+                if (frameSync) withFrameNanos { } else delay(33L)
+                smoothPosition.longValue = maxOf(floor, position + (SystemClock.uptimeMillis() - tickAt))
             }
         }
     }
@@ -200,7 +207,7 @@ fun GlidyLyrics(
     val padPx = with(density) { 8.dp.toPx() }
     val transGapPx = with(density) { 4.dp.toPx() }
 
-    BoxWithConstraints(modifier.clipToBounds()) {
+    BoxWithConstraints(modifier) {
         val viewportW = constraints.maxWidth
         val viewportH = constraints.maxHeight
         val itemW = (viewportW / GLIDY_SCALE).roundToInt().coerceAtLeast(1)
@@ -245,8 +252,16 @@ fun GlidyLyrics(
             layoutDirection = layoutDirection, density = density, fontFamilyResolver = fontResolver,
         )
         fun translation(i: Int) = lines[i].secondaryText(mode).takeIf { it.isNotBlank() }
+        val credit = source?.let { "歌词来源 · ${it.label}" }
+        val creditStyle = TextStyle(
+            color = Color.White.copy(alpha = if (contrast) .9f else .60f),
+            fontFamily = family, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        val tail = remember(credit, creditStyle, contentW, measurer) {
+            if (credit == null) 0f else measure(credit, creditStyle).size.height + spacingPx * 1.25f
+        }
         var firstUntimed by remember(clock) { mutableIntStateOf(0) }
-        val book = remember(clock, mode, contentW, mainStyle, transStyle, measurer, layoutDirection, viewportH) {
+        val book = remember(clock, mode, contentW, mainStyle, transStyle, measurer, layoutDirection, viewportH, tail) {
             val first = if (clock.timed) {
                 val match = clock.match(position)
                 (if (match.first < 0) match.next else match.first).coerceIn(lines.indices)
@@ -258,6 +273,7 @@ fun GlidyLyrics(
                     (mainBoxPx + if (translation(i) == null) 0f else transGapPx + transBoxPx).roundToInt()
                 },
                 firstAnchor = first,
+                trailingHeight = tail,
             ) { i ->
                 val main = measure(lines[i].text, mainStyle).lineCount * mainBoxPx
                 val second = translation(i)?.let { transGapPx + measure(it, transStyle).lineCount * transBoxPx }
@@ -378,7 +394,75 @@ fun GlidyLyrics(
                 }
             }
 
-        Box(Modifier.fillMaxSize().then(input).pointerInput(scroll) {
+        val rows = visible.map { index ->
+            val line = lines[index]
+            key(index) {
+                val layout = remember(book) { measure(line.text, mainStyle) }
+                val transLayout = remember(book) { translation(index)?.let { measure(it, transStyle) } }
+                // Suppress only the sweep. Word-only responses still own the
+                // line clock, visible text, translation and reading.
+                val fragments = if (wordHighlighting && effects) line.fragments else emptyList()
+                val motion = remember(layout, fragments, style) {
+                    if (fragments.isNotEmpty() && fragments.sumOf { it.text.length } == line.text.length) {
+                        LyricLineMotion(layout, fragments, baseFontSize * density.density, style)
+                    } else null
+                }
+                val fragBounds = remember(layout, fragments, motion) {
+                    // Keep a fallback for legacy data whose text and timing offsets disagree.
+                    if (fragments.isEmpty() || motion != null) null else fragmentBounds(layout, fragments)
+                }
+                val started by remember(clock, fragments) {
+                    derivedStateOf { fragments.isNotEmpty() && smoothPosition.longValue >= fragments.first().startMs }
+                }
+                val clarity = if (browsing || !clock.timed || contrast) 1f else lyricClarity(
+                    index = index,
+                    focus = focus,
+                    offsets = offsets,
+                    heights = heights,
+                    contentLength = contentLength,
+                    viewportHeight = viewportH,
+                )
+                val active = focus.contains(index)
+                val clarityAnim = animateFloatAsState(
+                    clarity, if (effects) CLARITY_SPRING else snap(), label = "lyricClarity",
+                )
+                val scale = animateFloatAsState(
+                    if (active) GLIDY_SCALE else 1f,
+                    if (effects) ACTIVE_SPRING else snap(), label = "lyricScale",
+                )
+                LyricDrawing(
+                    index, layout, transLayout, fragments, fragBounds, motion,
+                    motion != null && started, active, clarityAnim, scale,
+                )
+            }
+        }
+
+        // The unbounded background and clipped foreground share the same
+        // measured paragraph, glide, scale and clock. Shadows can safely extend
+        // around the first and last glyph without expanding any touch target.
+        if (!contrast && rows.any { it.active && it.motion?.hasGlow == true }) {
+            Canvas(Modifier.fillMaxSize()) {
+                for (row in rows) {
+                    val light = row.motion ?: continue
+                    if (!row.active) continue
+                    val y = scroll.y(row.index)
+                    val zoom = row.scale.value
+                    val top = (row.layout.lineCount * mainBoxPx - row.layout.size.height) * .5f
+                    translate(top = y) {
+                        scale(zoom, zoom, Offset.Zero) {
+                            translate(left = padPx, top = top) {
+                                light.drawLight(
+                                    this, smoothPosition.longValue, row.clarity.value.coerceIn(0f, 1f),
+                                    viewportTop = -y / zoom - top,
+                                    viewportBottom = (viewportH - y) / zoom - top,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize().clipToBounds().then(input).pointerInput(scroll) {
             detectTapGestures { tap ->
                 // A line handles its own taps. In the gap, use the current
                 // presentation position, never a glide's future destination.
@@ -389,46 +473,34 @@ fun GlidyLyrics(
                 }
             }
         }) {
-            for (index in visible) {
-                val line = lines[index]
+            for (row in rows) {
+                val index = row.index
                 key(index) {
-                    val layout = remember(book) { measure(line.text, mainStyle) }
-                    val transLayout = remember(book) { translation(index)?.let { measure(it, transStyle) } }
-                    // Suppress only the sweep. Word-only responses still own the
-                    // line clock, visible text, translation and reading.
-                    val fragments = if (wordHighlighting && effects) line.fragments else emptyList()
-                    val fragBounds = remember(layout, fragments) {
-                        if (fragments.isEmpty()) null else fragmentBounds(layout, fragments)
-                    }
-                    val clarity = if (browsing || !clock.timed || contrast) 1f else lyricClarity(
-                        index = index,
-                        focus = focus,
-                        offsets = offsets,
-                        heights = heights,
-                        contentLength = contentLength,
-                        viewportHeight = viewportH,
-                    )
                     LyricLineItem(
-                        layout = layout,
-                        transLayout = transLayout,
-                        fragments = fragments,
-                        fragBounds = fragBounds,
-                        active = focus.contains(index),
-                        playing = isPlaying,
-                        clarity = clarity,
+                        row = row,
                         itemWidth = with(density) { itemW.toDp() },
                         itemHeight = with(density) { heights[index].toDp() },
+                        viewportHeight = viewportH,
                         pad = 8.dp,
                         transGap = 4.dp,
-                        mainBoxHeight = layout.lineCount.coerceAtLeast(1) * mainBoxPx,
-                        transBoxHeight = (transLayout?.lineCount ?: 0).coerceAtLeast(1) * transBoxPx,
-                        // Mac's `TimelineView(.animation)` evaluates `estimatedPosition(at:)` every
-                        // frame; our 250 ms playback tick is interpolated to 33 ms upstream.
+                        mainBoxHeight = row.layout.lineCount.coerceAtLeast(1) * mainBoxPx,
+                        transBoxHeight = (row.secondary?.lineCount ?: 0).coerceAtLeast(1) * transBoxPx,
+                        // Timed words share a frame-synchronized clock across styles.
                         positionProvider = { smoothPosition.longValue },
                         yProvider = { scroll.y(index) },
-                        onClick = if (line.timeMs >= 0L) ({ seek(index) }) else null,
+                        onClick = if (lines[index].timeMs >= 0L) ({ seek(index) }) else null,
                     )
                 }
+            }
+            if (credit != null && lines.lastIndex in visible) {
+                Text(
+                    text = credit,
+                    style = creditStyle,
+                    modifier = Modifier.width(with(density) { itemW.toDp() }).padding(horizontal = 8.dp)
+                        .graphicsLayer {
+                            translationY = scroll.y(lines.lastIndex) + heights.last() * GLIDY_SCALE + spacingPx * .75f
+                        },
+                )
             }
         }
     }
@@ -525,17 +597,25 @@ internal fun lyricClarity(
     return 0.7f * (1f - clamped) * (1f - clamped) + 0.1f
 }
 
+private class LyricDrawing(
+    val index: Int,
+    val layout: TextLayoutResult,
+    val secondary: TextLayoutResult?,
+    val fragments: List<LyricFragment>,
+    val fragBounds: FloatArray?,
+    val motion: LyricLineMotion?,
+    val started: Boolean,
+    val active: Boolean,
+    val clarity: State<Float>,
+    val scale: State<Float>,
+)
+
 @Composable
 private fun LyricLineItem(
-    layout: TextLayoutResult,
-    transLayout: TextLayoutResult?,
-    fragments: List<LyricFragment>,
-    fragBounds: FloatArray?,
-    active: Boolean,
-    playing: Boolean,
-    clarity: Float,
+    row: LyricDrawing,
     itemWidth: Dp,
     itemHeight: Dp,
+    viewportHeight: Int,
     pad: Dp,
     transGap: Dp,
     mainBoxHeight: Float,
@@ -546,6 +626,12 @@ private fun LyricLineItem(
 ) {
     val effects = LocalAdvancedEffects.current
     val contrast = LocalHighTextContrast.current
+    val layout = row.layout
+    val transLayout = row.secondary
+    val fragments = row.fragments
+    val fragBounds = row.fragBounds
+    val motion = row.motion
+    val active = row.active
     val primary = if (contrast) .86f else LYRIC_TEXT_OPACITY
     val secondary = if (contrast) .82f else LYRIC_TEXT_OPACITY
     val input = remember { MutableInteractionSource() }
@@ -555,33 +641,10 @@ private fun LyricLineItem(
     // `LyricLineView.swift` drives both `.scaleEffect` and the primary text's opacity from the
     // same `.animation(.spring(duration: 0.6, bounce: 0.1), value: isActive)`, so the line grows
     // and brightens over roughly the same second as the glide instead of snapping.
-    val targetAlpha = if (active && fragBounds == null) 1f else primary
+    val targetAlpha = if (active && fragBounds == null && motion == null) 1f else primary
     val textAlpha by animateFloatAsState(targetAlpha, if (effects) ACTIVE_SPRING else snap(), label = "lyricTextAlpha")
-    val clarityAnim by animateFloatAsState(clarity, if (effects) CLARITY_SPRING else snap(), label = "lyricClarity")
-    val scale by animateFloatAsState(
-        targetValue = if (active) GLIDY_SCALE else 1f,
-        animationSpec = if (effects) ACTIVE_SPRING else snap(),
-        label = "lyricScale",
-    )
-    // `LyricLineControl.OnPlaybackPositionUpdated`: on each position tick, aim the gradient stops
-    // at `prog + 200` and interpolate with a 200 ms Composition keyframe. Mac's counterpart
-    // (`TimelineView(.animation)` + `KaraokeTextRenderer`) evaluates the position every frame, so
-    // the provider returns the 33 ms interpolated position rather than the raw 250 ms tick.
-    val karaoke = remember { Animatable(0f) }
-    LaunchedEffect(active, playing, fragBounds, fragments) {
-        if (!active || fragBounds == null) {
-            karaoke.snapTo(0f)
-        } else {
-            snapshotFlow { positionProvider() }.collect { position ->
-                val lead = if (playing) KARAOKE_LEAD_MS else 0L
-                val target = karaokeTargetX(fragments, fragBounds, position + lead)
-                if (!playing) karaoke.snapTo(target)
-                else if (target != karaoke.value) {
-                    karaoke.animateTo(target, tween(KARAOKE_DURATION_MS, 0, COMPOSITION_EASING))
-                }
-            }
-        }
-    }
+    val clarityAnim by row.clarity
+    val scale by row.scale
     val action = if (onClick == null) Modifier else Modifier
         .fluentFocusRing(input, dark = true)
         .fluentSubtleFill(input, dark = true)
@@ -600,6 +663,12 @@ private fun LyricLineItem(
             .height(itemHeight)
             .graphicsLayer {
                 translationY = yProvider()
+                // A few cropped strokes of an inactive row should disappear
+                // smoothly at the viewport edge. Keep all full rows unchanged.
+                alpha = if (motion?.hasGlow == true && !active && !contrast) {
+                    val visible = min(viewportHeight - translationY, translationY + itemHeight.toPx() * scale)
+                    smoothReveal(visible / (mainBoxHeight / layout.lineCount.coerceAtLeast(1)))
+                } else 1f
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = TransformOrigin(0f, 0f)
@@ -614,36 +683,15 @@ private fun LyricLineItem(
                 val a = textAlpha.coerceIn(0f, 1f)
                 val mainTop = (mainBoxHeight - layout.size.height) * 0.5f
                 translate(left = pad.toPx()) {
-                    drawText(layout, alpha = c * a, topLeft = Offset(0f, mainTop))
-                    if (active && fragBounds != null) {
-                        val target = karaoke.value
-                        if (target > 0f) {
-                            var remain = target
-                            val feather = 14.dp.toPx()
-                            for (lineIdx in 0 until layout.lineCount) {
-                                if (remain <= 0f) break
-                                val lineLeft = layout.getLineLeft(lineIdx)
-                                val lineWidth = layout.getLineRight(lineIdx) - lineLeft
-                                if (lineWidth <= 0f) continue
-                                val take = min(remain, lineWidth)
-                                val top = mainTop + layout.getLineTop(lineIdx)
-                                val bottom = mainTop + layout.getLineBottom(lineIdx)
-                                clipRect(lineLeft, top, lineLeft + take, bottom) {
-                                    drawText(layout, alpha = c, topLeft = Offset(0f, mainTop))
-                                }
-                                val edge = lineLeft + take
-                                val featherMid = min(edge + feather * 0.5f, lineLeft + lineWidth)
-                                val featherEnd = min(edge + feather, lineLeft + lineWidth)
-                                if (edge < featherEnd) {
-                                    clipRect(edge, top, featherMid, bottom) {
-                                        drawText(layout, alpha = 0.55f * c, topLeft = Offset(0f, mainTop))
-                                    }
-                                    clipRect(featherMid, top, featherEnd, bottom) {
-                                        drawText(layout, alpha = 0.25f * c, topLeft = Offset(0f, mainTop))
-                                    }
-                                }
-                                remain -= lineWidth
-                            }
+                    translate(top = mainTop) {
+                        // Only the current lines read the frame clock in the draw pass.
+                        if (motion != null) {
+                            val time = if (active) positionProvider() else if (row.started) Long.MAX_VALUE else -1L
+                            motion.drawLetters(this, time, active, c * a, c)
+                        } else if (active && fragBounds != null) {
+                            drawClassicText(layout, c * a, c, karaokeTargetX(fragments, fragBounds, positionProvider()))
+                        } else {
+                            drawText(layout, alpha = c * a)
                         }
                     }
                     if (transLayout != null) {
@@ -668,9 +716,7 @@ private fun karaokeTargetX(fragments: List<LyricFragment>, bounds: FloatArray, p
     var index = 0
     while (index + 1 < fragments.size && fragments[index + 1].startMs <= positionMs) index++
     val fragment = fragments[index]
-    val fraction = if (fragment.durationMs > 0) {
-        ((positionMs - fragment.startMs).toFloat() / fragment.durationMs).coerceIn(0f, 1f)
-    } else 1f
+    val fraction = karaokeFraction(positionMs, fragment.startMs, fragment.durationMs)
     val left = bounds[index.coerceAtMost(bounds.lastIndex)]
     val right = bounds[(index + 1).coerceAtMost(bounds.lastIndex)]
     return left + (right - left) * fraction

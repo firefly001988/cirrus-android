@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cirrus.port.TextInputState
@@ -52,7 +53,6 @@ internal fun NewPlaylistDialog(
     var name by rememberSaveable { mutableStateOf("") }
     var privateList by rememberSaveable { mutableStateOf(false) }
     val busy = dialog.busy
-    var focused by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val canCreate = name.isNotBlank() && dialog.acceptingInput
     val changePrivacy: (Boolean) -> Unit = { next ->
@@ -81,7 +81,6 @@ internal fun NewPlaylistDialog(
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { TextInputState.focused = false } }
     CirrusContentDialog(
         title = "新建歌单", onDismiss = onDismiss, state = dialog,
         actions = {
@@ -96,7 +95,7 @@ internal fun NewPlaylistDialog(
         LaunchedEffect(error, busy) { if (error != null && !busy) focus.requestFocus() }
         DialogTitle("新建歌单")
         Spacer(Modifier.height(12.dp))
-        BasicTextField(
+        DialogTextBox(
             value = name,
             onValueChange = {
                 if (dialog.acceptingInput) {
@@ -104,48 +103,8 @@ internal fun NewPlaylistDialog(
                     error = null
                 }
             },
-            modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                .onFocusChanged { focused = it.isFocused; TextInputState.focused = focused }
-                .semantics {
-                    contentDescription = "歌单标题"
-                    error?.let { message ->
-                        error(message)
-                        liveRegion = LiveRegionMode.Polite
-                    }
-                },
-            enabled = !busy,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-            cursorBrush = SolidColor(c.accent),
-            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(
-                color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
-            ),
-            decorationBox = { input ->
-                Box(
-                    Modifier.fillMaxWidth().heightIn(min = 32.dp).clip(ControlShape)
-                        .background(if (c.isDark && focused && !c.highContrast) Color(0xFF1F1F1F) else c.controlFill)
-                        .border(1.dp, c.controlStroke, ControlShape)
-                        .drawWithContent {
-                            drawContent()
-                            val h = if (focused || error != null) 2.dp.toPx() else 1.dp.toPx()
-                            val line = when {
-                                error != null -> c.error
-                                focused -> c.accent
-                                else -> c.strokeStrong
-                            }
-                            drawRect(line, Offset(0f, size.height - h), Size(size.width, h))
-                        }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (name.isEmpty()) Text(
-                        "歌单标题", Modifier.clearAndSetSemantics { }, color = c.textSecondary,
-                        fontSize = 14.sp, lineHeight = 20.sp,
-                    )
-                    input()
-                }
-            },
+            label = "歌单标题", onDone = submit, modifier = Modifier.focusRequester(focus),
+            enabled = !busy, error = error,
         )
         Spacer(Modifier.height(8.dp))
         Row(
@@ -170,4 +129,67 @@ internal fun NewPlaylistDialog(
             )
         }
     }
+}
+
+@Composable
+internal fun DialogTextBox(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = label,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    enabled: Boolean = true,
+    error: String? = null,
+) {
+    val c = LocalCirrusColors.current
+    var focused by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { TextInputState.focused = false } }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused; TextInputState.focused = focused }
+            .semantics {
+                contentDescription = label
+                error?.let { message ->
+                    error(message)
+                    liveRegion = LiveRegionMode.Polite
+                }
+            },
+        enabled = enabled,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = keyboardType),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        cursorBrush = SolidColor(c.accent),
+        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(
+            color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
+        ),
+        decorationBox = { input ->
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 32.dp).clip(ControlShape)
+                    .background(if (c.isDark && focused && !c.highContrast) Color(0xFF1F1F1F) else c.controlFill)
+                    .border(1.dp, c.controlStroke, ControlShape)
+                    .drawWithContent {
+                        drawContent()
+                        val h = if (focused || error != null) 2.dp.toPx() else 1.dp.toPx()
+                        val line = when {
+                            error != null -> c.error
+                            focused -> c.accent
+                            else -> c.strokeStrong
+                        }
+                        drawRect(line, Offset(0f, size.height - h), Size(size.width, h))
+                    }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) Text(
+                    placeholder, Modifier.clearAndSetSemantics { }, color = c.textSecondary,
+                    fontSize = 14.sp, lineHeight = 20.sp,
+                )
+                input()
+            }
+        },
+    )
 }

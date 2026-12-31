@@ -14,11 +14,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import dev.cirrus.port.data.AddTracksResult
+import dev.cirrus.port.data.AmllCache
+import dev.cirrus.port.data.AmllMirror
+import dev.cirrus.port.data.AmllRepository
 import dev.cirrus.port.data.AlbumRef
 import dev.cirrus.port.data.ArtistRef
 import dev.cirrus.port.data.ListeningPeriod
 import dev.cirrus.port.data.LyricLine
+import dev.cirrus.port.data.LyricLoader
 import dev.cirrus.port.data.LyricMode
+import dev.cirrus.port.data.LyricSource
+import dev.cirrus.port.data.LyricStyle
 import dev.cirrus.port.data.NeteaseApi
 import dev.cirrus.port.data.PlaylistRef
 import dev.cirrus.port.data.Track
@@ -244,6 +250,8 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
 
     var lyrics by mutableStateOf<List<LyricLine>>(emptyList())
         private set
+    var lyricsSource by mutableStateOf<LyricSource?>(null)
+        private set
     var lyricsTrackId by mutableStateOf<Long?>(null)
         private set
     var lyricsLoading by mutableStateOf(false)
@@ -251,7 +259,26 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     var lyricsFailed by mutableStateOf(false)
         private set
     private var lyricsJob: Job? = null
-    private val lyricsCache = mutableMapOf<Long, List<LyricLine>>()
+    internal val amll = AmllRepository(AmllCache(app.cacheDir.resolve("amll.db")), viewModelScope)
+    internal var amllMirrors by mutableStateOf(AmllMirror.mirrors +
+        prefs.getStringSet("amll_custom_mirrors", emptySet()).orEmpty().sorted().mapNotNull(AmllMirror::custom))
+        private set
+    internal var amllMirror by mutableStateOf(amllMirrors.find { it.key == prefs.getString("amll_mirror", null) })
+        private set
+    internal var fastestAmllMirror by mutableStateOf(
+        AmllMirror.mirrors.find { it.key == prefs.getString("fastest_amll_mirror", null) },
+    )
+        private set
+    private val lyricLoader = LyricLoader(
+        netease = api::getLyrics,
+        amll = { id, duration -> amll.get(id, duration, amllMirror ?: fastestAmllMirror) },
+    )
+    var lyricStyle by mutableStateOf(
+        LyricStyle.entries.firstOrNull { it.name == prefs.getString("lyric_style", null) } ?: LyricStyle.Word,
+    )
+        private set
+    var preferAmll by mutableStateOf(prefs.getBoolean("prefer_amll", true))
+        private set
 
     val currentTrack: Track?
         get() = playback.queue.getOrNull(playback.currentIndex)
@@ -591,6 +618,47 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("directional_list_motion", value).apply()
     }
 
+    fun updateLyricStyle(value: LyricStyle) {
+        lyricStyle = value
+        prefs.edit().putString("lyric_style", value.name).apply()
+    }
+
+    internal fun updateAmllMirrors(
+        mirrors: List<AmllMirror>,
+        selected: String,
+        fastest: AmllMirror? = fastestAmllMirror,
+    ) {
+        val previous = amllMirror ?: fastestAmllMirror
+        amllMirrors = mirrors
+        amllMirror = mirrors.find { it.key == selected }
+        fastestAmllMirror = fastest?.takeUnless { it.custom }
+        prefs.edit()
+            .putStringSet("amll_custom_mirrors", mirrors.filter { it.custom }.map { it.key }.toSet())
+            .putString("amll_mirror", amllMirror?.key ?: AmllMirror.AUTO)
+            .putString("fastest_amll_mirror", fastestAmllMirror?.key)
+            .apply()
+        if (previous?.key == (amllMirror ?: fastestAmllMirror)?.key) return
+        amll.stopUpdating()
+        lyricLoader.clear()
+        if (preferAmll) playback.currentTrackId?.let(::loadLyrics)
+    }
+
+    internal fun clearAmllCache() {
+        lyricLoader.clear()
+        viewModelScope.launch {
+            amll.clear()
+            showToast("AMLL 缓存已清除")
+        }
+    }
+
+    fun updatePreferAmll(value: Boolean) {
+        if (preferAmll == value) return
+        preferAmll = value
+        prefs.edit().putBoolean("prefer_amll", value).apply()
+        if (!value) amll.stopUpdating()
+        playback.currentTrackId?.let(::loadLyrics)
+    }
+
     fun updateWordHighlighting(value: Boolean) {
         wordHighlighting = value
         prefs.edit().putBoolean("bxb_lyrics", value).apply()
@@ -643,7 +711,9 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearCache() {
+        lyricLoader.clear()
         viewModelScope.launch {
+            amll.clear()
             withContext(Dispatchers.IO) {
                 runCatching { getApplication<Application>().cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
             }
@@ -662,30 +732,31 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         if (trackId <= 0) {
             lyrics = emptyList()
             lyricsTrackId = null
-            lyricsLoading = false
-            return
-        }
-        lyricsCache[trackId]?.let {
-            lyrics = it
-            lyricsTrackId = trackId
+            lyricsSource = null
             lyricsLoading = false
             return
         }
         lyricsJob = viewModelScope.launch {
             lyricsLoading = true
-            lyrics = emptyList()
+            if (lyricsTrackId != trackId) {
+                lyrics = emptyList()
+                lyricsSource = null
+            }
             lyricsTrackId = trackId
             try {
                 val duration = currentTrack?.takeIf { it.id == trackId }?.durationMs?.takeIf { it > 0 }
                     ?: playback.durationMs
-                val loaded = api.getLyrics(trackId, duration)
-                if (loaded.isNotEmpty()) lyricsCache[trackId] = loaded
-                if (playback.currentTrackId == trackId) lyrics = loaded
+                val loaded = lyricLoader.load(trackId, duration, preferAmll)
+                if (isActive && playback.currentTrackId == trackId) {
+                    lyricsSource = loaded?.source
+                    lyrics = loaded?.lines.orEmpty()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                if (playback.currentTrackId == trackId) {
+                if (isActive && playback.currentTrackId == trackId) {
                     lyrics = emptyList()
+                    lyricsSource = null
                     lyricsFailed = true
                     showToast(e.message ?: "歌词加载失败")
                 }

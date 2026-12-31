@@ -18,6 +18,7 @@ import dev.cirrus.port.MainActivity
 import dev.cirrus.port.captureDeviceFrame
 import dev.cirrus.port.data.LyricLine
 import dev.cirrus.port.data.LyricMode
+import dev.cirrus.port.data.parseAmllTtml
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -59,6 +60,27 @@ class LyricReadingTest {
     }
     private fun rows(timed: Boolean, count: Int = 120) = List(count) {
         LyricLine(if (timed) it * 1000L else -1L, "第 ${it} 行", durationMs = if (it == 12) 2000L else 1000L)
+    }
+
+    @Test fun ttmlSecondaryTextPreservesActiveRowAndItsSeekTime() {
+        val rows = parseAmllTtml("""
+            <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+              <body><div>
+                <p begin="00:01" end="00:03">Introduction</p>
+                <p begin="00:03.125" end="00:06"><span begin="3.125" end="4">風</span><span begin="4" end="6">鈴</span><span ttm:role="x-translation">风铃</span><span ttm:role="x-roman">fuurin</span></p>
+                <p begin="00:07" end="00:10">Interlude</p>
+              </div></body>
+            </tt>
+        """.trimIndent(), 44)
+        position = 4_230
+        mode = LyricMode.Translation
+        render(rows)
+        ui.onNodeWithContentDescription("風鈴\n风铃").assertIsDisplayed().assertIsSelected()
+        frame("ttml-translation", 600)
+        ui.runOnIdle { mode = LyricMode.Romanization }
+        frame("ttml-romanization", 600)
+        ui.onNodeWithContentDescription("風鈴\nfuurin").assertIsDisplayed().assertIsSelected().performClick()
+        assertEquals(3125L, sought.last())
     }
 
     @Test fun documentStartsAtTheTopWithoutSeekActionsAndKeepsTheReadingPosition() {

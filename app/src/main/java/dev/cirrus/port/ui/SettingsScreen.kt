@@ -78,6 +78,7 @@ import dev.cirrus.port.CirrusViewModel
 import dev.cirrus.port.R
 import dev.cirrus.port.ThemeMode
 import dev.cirrus.port.backgroundFrameRates
+import dev.cirrus.port.data.LyricStyle
 import dev.cirrus.port.qualityOptions
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -131,6 +132,7 @@ fun SettingsScreen(vm: CirrusViewModel) {
         CompositionLocalProvider(LocalSettingsWidth provides cardWidth) {
             MotionColumn(
                 state = listState,
+                scrollAnchor = pageScrollAnchor(),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxHeight()
@@ -184,6 +186,7 @@ private fun SettingsCard(
     iconTint: Color = LocalCirrusColors.current.textSecondary,
     description: String? = null,
     descriptionContent: (@Composable () -> Unit)? = null,
+    titleAction: (@Composable () -> Unit)? = null,
     control: (@Composable (title: String) -> Unit)? = null,
 ) {
     val colors = LocalCirrusColors.current
@@ -206,7 +209,10 @@ private fun SettingsCard(
             Spacer(Modifier.width(20.dp))
         }
         Column(Modifier.weight(1f).padding(end = if (wrapped || control == null) 0.dp else 24.dp)) {
-            Text(title, color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f, fill = false), color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                titleAction?.invoke()
+            }
             if (description != null) {
                 Text(description, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
             }
@@ -648,6 +654,21 @@ private fun MotionSetting(
 // 播放
 // ---------------------------------------------------------------------------
 
+private const val LYRIC_STYLE_HINT =
+    "英语、法语、俄语、阿拉伯语等自动适配。\n" +
+        "辉光模式下，文字与光晕同步上浮。\n" +
+        "英文唱到哪个词，哪个词才上浮。\n" +
+        "分词模式下，同一句内保留渐弱的余光。\n" +
+        "中日韩文字沿用原设置，混排分段识别。\n" +
+        "经典模式原位扫亮，普通歌词按行显示。"
+
+private const val LYRIC_STYLE_ABOUT =
+    "英语、法语、德语、西班牙语等使用拉丁字母的语言，以及俄语、希腊语、阿拉伯语、希伯来语、印地语等会自动适配。\n\n" +
+        "两种辉光模式下，英文都在唱到时逐词上浮，词内跟随进度扫亮。唱过的词保持在高处，未唱到的词留在原位。\n\n" +
+        "单字模式只突出当前词。分词模式以整句为单位保留渐弱的余光，唱到下一句时结束。\n\n" +
+        "中文、日文和韩文沿用所选模式。混排时按原文分段识别，翻译和罗马音不影响判断。\n\n" +
+        "经典模式只在原位扫亮。关闭逐字歌词或缺少逐字时间时，歌词按行显示。"
+
 private const val DIRECT_SWITCH_ABOUT =
     "启用后，暂停时按“上一曲”或“下一曲”会自动播放。\n\n" +
         "关闭后，切歌会保留原来的播放或暂停状态。"
@@ -660,6 +681,8 @@ private fun PlaybackSettingsSection(vm: CirrusViewModel, showInfo: (String, Stri
     var crossfadeDuration by remember {
         mutableFloatStateOf(vm.prefs.getFloat("audio_crossfade_duration", 6f).coerceIn(3f, 12f))
     }
+    var manageAmll by rememberSaveable { mutableStateOf(false) }
+    if (manageAmll) AmllMirrorDialog(vm) { manageAmll = false }
     SettingsSection("播放") {
         SettingsCard(
             title = "音频质量",
@@ -671,6 +694,41 @@ private fun PlaybackSettingsSection(vm: CirrusViewModel, showInfo: (String, Stri
                     selectedKey = vm.audioQuality,
                     options = qualityOptions.map { it.value to it.label },
                     onSelect = vm::updateAudioQuality,
+                )
+            },
+        )
+        SettingsCard(
+            title = "优先使用 AMLL 歌词",
+            glyph = Glyphs.SlideText,
+            description = "按歌曲 ID 查询，未收录时使用网易云歌词。",
+            control = { label ->
+                SettingsToggle(label = label, checked = vm.preferAmll, onCheckedChange = vm::updatePreferAmll)
+            },
+        )
+        SettingsCard(
+            title = "AMLL 词库与镜像",
+            glyph = Glyphs.Cloud,
+            description = vm.amllMirror?.name ?: vm.fastestAmllMirror?.let { "自动选择 · ${it.name}" } ?: "自动选择",
+            control = { SettingsButton("管理镜像", onClick = { manageAmll = true }) },
+        )
+        SettingsCard(
+            title = "逐字歌词样式",
+            titleAction = {
+                FluentIconButton(
+                    Glyphs.Info, onClick = { showInfo("逐字歌词样式说明", LYRIC_STYLE_ABOUT) },
+                    buttonSize = 32.dp, glyphSize = 16.dp,
+                    description = "逐字歌词样式说明", tooltip = LYRIC_STYLE_HINT,
+                )
+            },
+            icon = { AppearanceIcon(R.drawable.ic_fluent_text_font_20_regular) },
+            control = { label ->
+                SettingsDropdown(
+                    label = label,
+                    selected = vm.lyricStyle.label,
+                    selectedKey = vm.lyricStyle.name,
+                    options = LyricStyle.entries.map { it.name to it.label },
+                    enabled = vm.wordHighlighting && !vm.batterySaver,
+                    onSelect = { vm.updateLyricStyle(LyricStyle.valueOf(it)) },
                 )
             },
         )
@@ -782,6 +840,7 @@ private val OPEN_SOURCE_PROJECTS = listOf(
     "square/okhttp",
     "zxing/zxing",
     "microsoft/fluentui-system-icons",
+    "amll-dev/amll-ttml-db",
     "HyPlayer/HyPlayer",
     "HyPlayer/HyPlayer.NeteaseProvider",
 )

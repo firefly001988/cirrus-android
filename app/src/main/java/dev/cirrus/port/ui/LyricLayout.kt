@@ -16,6 +16,7 @@ internal class LyricLayout(
     private val spacing: Float,
     estimated: IntArray,
     firstAnchor: Int,
+    private val trailingHeight: Float = 0f,
     private val measureHeight: (Int) -> Int,
 ) {
     private val done = BooleanArray(estimated.size)
@@ -67,6 +68,7 @@ internal class LyricLayout(
             length += heights[i] * GLIDY_SCALE
             offset
         }
-        return Page(heights, tops, length, (length - height).coerceAtLeast(0f))
+        // The source can be reached by scrolling but never becomes a timed row.
+        return Page(heights, tops, length, (length + trailingHeight - height).coerceAtLeast(0f))
     }
 }

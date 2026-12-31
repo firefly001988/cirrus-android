@@ -46,6 +46,22 @@ class PlaybackAppearanceTest {
         ui.captureDeviceFrame(name, "appearance")
     }
 
+    @Test fun amllEnvelopeRequiresTheRequestedSongAndPreservesWordTiming() {
+        val xml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+            <body dur="00:12.00"><div xmlns=""><p begin="00:01.50" end="00:04.25"><span begin="1.5s" end="2s">测</span><span begin="2" end="3">试</span><span ttm:role="x-translation">Test</span><span ttm:role="x-roman">ce shi</span></p></div></body></tt>"""
+        val data = JSONObject().put("ncmMusicIds", org.json.JSONArray().put("84")).put("lyrics", xml)
+        val response = JSONObject().put("status", 200).put("data", data)
+        val line = AmllLyrics.parseResponse(response.toString(), 84, 12000).single()
+        assertEquals("测试", line.text)
+        assertEquals(1500L, line.timeMs)
+        assertEquals(2750L, line.durationMs)
+        assertEquals("Test", line.translation)
+        assertEquals("ce shi", line.romanization)
+        assertEquals(2, line.fragments.size)
+        assertTrue(AmllLyrics.parseResponse(response.toString(), 91, 12000).isEmpty())
+        assertTrue(AmllLyrics.parseResponse(response.put("status", 404).toString(), 84, 12000).isEmpty())
+    }
+
     @Test fun miniCreditsOpenPlayerWithoutChangingThePage() {
         val model = ui.runOnIdle { vm }
         val track = Track(975, "Daylight", listOf(ArtistRef(11, "Aster"), ArtistRef(12, "Lin")), coverUrl = art)

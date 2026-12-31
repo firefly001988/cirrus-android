@@ -1087,6 +1087,8 @@ internal fun PlayerLyricsPane(
                 isPlaying = vm.playback.isPlaying,
                 onSeek = { vm.playback.seekTo(it) },
                 wordHighlighting = vm.wordHighlighting && !vm.batterySaver,
+                style = vm.lyricStyle,
+                source = vm.lyricsSource,
                 modifier = Modifier.fillMaxSize().padding(end = 48.dp),
             )
         }

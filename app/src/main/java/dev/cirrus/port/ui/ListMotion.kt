@@ -89,6 +89,7 @@ private fun WithViewport(
     horizontal: Boolean,
     refreshKey: Any?,
     modifier: Modifier,
+    anchor: ScrollAnchor?,
     content: @Composable (Modifier) -> Unit,
 ) {
     val parent = LocalListViewport.current
@@ -111,7 +112,7 @@ private fun WithViewport(
         }
     } else modifier
     CompositionLocalProvider(LocalListViewport provides viewport) {
-        WithScrollIndicator(host, state, horizontal, content)
+        WithScrollIndicator(host, state, horizontal, anchor, content)
     }
 }
 
@@ -122,9 +123,10 @@ internal fun MotionColumn(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     verticalArrangement: Arrangement.Vertical = Arrangement.Top,
     refreshKey: Any? = Unit,
+    scrollAnchor: ScrollAnchor? = null,
     content: LazyListScope.() -> Unit,
 ) {
-    WithViewport(state, false, refreshKey, modifier) { host ->
+    WithViewport(state, false, refreshKey, modifier, scrollAnchor) { host ->
         LazyColumn(host, state, contentPadding, verticalArrangement = verticalArrangement, content = content)
     }
 }
@@ -138,7 +140,7 @@ internal fun MotionRow(
     refreshKey: Any? = Unit,
     content: LazyListScope.() -> Unit,
 ) {
-    WithViewport(state, true, refreshKey, modifier) { host ->
+    WithViewport(state, true, refreshKey, modifier, null) { host ->
         LazyRow(host, state, contentPadding, horizontalArrangement = horizontalArrangement, content = content)
     }
 }

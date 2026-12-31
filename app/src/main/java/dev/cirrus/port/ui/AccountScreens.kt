@@ -235,13 +235,15 @@ internal fun ProfileContent(
     val expandedHeight = with(LocalDensity.current) {
         USER_HEADER_COLLAPSE + (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) * 7
     }
-    val parallax = rememberPageOffset(state, expandedHeight)
+    val travel = expandedHeight - PAGE_HEADER_HEIGHT
+    val parallax = rememberPageOffset(state, travel)
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val compact = usesNarrowDetailHeader(maxWidth)
         val available = maxWidth - 32.dp
         val columns = if (compact) galleryColumns(available, circular = false) else upstreamCardColumns(available)
         val gap = 16.dp
         val pinnedHeight = PAGE_HEADER_TOP + PAGE_HEADER_HEIGHT
+        val headerSpace = expandedHeight + 24.dp - pinnedHeight
         // Each square cover and the gap above it provide a lower bound on row height.
         val minRow = (available + gap) / columns
         val created = rememberPlaylistReveal(user.userId, showCreated, state, minRow)
@@ -249,6 +251,7 @@ internal fun ProfileContent(
         MotionColumn(
             state = state,
             refreshKey = data.playlistRevision,
+            scrollAnchor = pageScrollAnchor(travel, PAGE_HEADER_HEIGHT, headerSpace),
             modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pinnedHeight, bottom = PlayerBarReserve),
         ) {
@@ -257,7 +260,7 @@ internal fun ProfileContent(
             // so reopening a section cannot pin the *following* row and
             // push the heading the user just tapped behind the header.
             item("profile-header-space") {
-                Spacer(Modifier.height(expandedHeight + 24.dp - pinnedHeight))
+                Spacer(Modifier.height(headerSpace))
             }
             if (preferenceSlots.isNotEmpty()) {
                 item(key = "taste-header") {
@@ -318,7 +321,7 @@ internal fun ProfileContent(
                 }
             }
         }
-        ProfileHeader(vm, user, parallax, expandedHeight)
+        ProfileHeader(vm, user, parallax, expandedHeight, travel)
     }
 }
 
@@ -328,14 +331,14 @@ private val USER_HEADER_COLLAPSE = 232.dp
  * UserDetailView.xaml ViewHeader + UserDetailView.xaml.cs UpdateHeaders:
  * - expanded: Margin 16 / Padding 16 / ColumnSpacing 16, avatar 200, nickname 32, bio/social/actions
  *   visible, border (0,0,W-32,232) transparent;
- * - compact at offset >= 232: Padding "16 244 16 16", avatar 50, nickname 24, 76 dp acrylic bar
- *   (min(W,1000)-64) inset; Translation.Y = Clamp(-232, 0). The compact content lands at y=28..78.
+ * - compact: avatar 50, nickname 24, 76 dp acrylic bar. Keep that height
+ *   out of the scroll distance so the first group remains accessible.
  */
 @Composable
-private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, parallaxY: State<Float>, expandedHeight: Dp) {
+private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, parallaxY: State<Float>, expandedHeight: Dp, travel: Dp) {
     val colors = LocalCirrusColors.current
     val density = LocalDensity.current
-    val collapsePx = with(density) { expandedHeight.toPx() }
+    val collapsePx = with(density) { travel.toPx() }
     // Use the first visible item offset, including the leading content padding.
     val collapsed by remember(parallaxY, collapsePx) {
         derivedStateOf { parallaxY.value <= -(collapsePx - 0.5f) }
@@ -366,7 +369,7 @@ private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, parallaxY: Sta
                 .offset(y = 16.dp)
                 .width(headerWidth)
                 .height(boxHeight)
-                .graphicsLayer { translationY = parallaxY.value.coerceIn(-collapsePx, 0f) + collapsePx * progress },
+                .graphicsLayer { translationY = parallaxY.value * (1f - progress) },
         ) {
             if (acrylicAlpha > 0f) {
                 AcrylicSurface(
@@ -645,6 +648,7 @@ internal fun LibraryContent(vm: CirrusViewModel, state: LoadState<LibraryData>, 
                 } else {
                     val columns = galleryColumns(maxWidth - PAGE_CONTENT_HORIZONTAL * 2, circular = artists)
                     MotionColumn(
+                        scrollAnchor = pageScrollAnchor(PAGE_HEADER_HEIGHT + top - PAGE_CONTENT_TOP),
                         state = list, modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
                         contentPadding = PaddingValues(
                             start = PAGE_CONTENT_HORIZONTAL, end = PAGE_CONTENT_HORIZONTAL, top = top, bottom = PlayerBarReserve,

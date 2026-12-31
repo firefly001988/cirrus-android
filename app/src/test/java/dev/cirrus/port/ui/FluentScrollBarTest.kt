@@ -41,6 +41,53 @@ class FluentScrollBarTest {
         assertEquals(1f, end.fraction, .001f)
     }
 
+    @Test fun detailHeaderDoesNotMoveTheThumbOrEnterTheStride() {
+        val anchor = ScrollAnchor(1, 36, 92)
+        fun detail(offset: Int, leading: Boolean = true): ScrollMetrics? {
+            val items = buildList {
+                if (leading) add(Item(0, offset - 308, 308))
+                repeat(5) { add(Item(it + 1, offset + it * 60, 60)) }
+            }
+            return Info(items, 21, 0, 84, 0).indicatorMetrics(true, true, anchor)
+        }
+        assertNull(detail(37))
+        val start = detail(36)!!
+        assertEquals(0f, start.fraction, .0001f)
+        assertEquals(60f, start.stride, .0001f)
+        assertEquals(208f, start.viewport, .0001f)
+        assertEquals(1020f, start.range, .0001f)
+        val before = detail(1)!!
+        val after = detail(-1, leading = false)!!
+        assertEquals(before.visibleRatio, after.visibleRatio, .0001f)
+        assertEquals(2f / 1020f, after.fraction - before.fraction, .0001f)
+        val bottom = Info(listOf(Item(20, 156, 60)), 21, 0, 84, 0)
+        assertEquals(1f, bottom.indicatorMetrics(true, false, anchor)!!.fraction, .0001f)
+    }
+
+    @Test fun discoveryCarouselAndInsetAreExcludedFromTheLogicalList() {
+        val anchor = ScrollAnchor(1, 0, 92)
+        fun page(first: Int, y: Int) = Info(List(3) { Item(first + it, y + it * 100, 84) },
+            totalItemsCount = 13, beforeContentPadding = 104, afterContentPadding = 92, mainAxisItemSpacing = 16)
+        assertNull(page(1, 1).indicatorMetrics(true, true, anchor))
+        val top = page(1, 0).indicatorMetrics(true, true, anchor)!!
+        assertEquals(0f, top.fraction, .0001f)
+        assertEquals(1080f, top.range, .0001f)
+        assertEquals(0.5f, page(6, -40).indicatorMetrics(true, true, anchor)!!.fraction, .0001f)
+        assertNull(Info(listOf(Item(0, -210, 400)), 1).indicatorMetrics(true, true, anchor))
+    }
+
+    @Test fun titleOnlyAndShortPagesRespectTheActualCollapsePoint() {
+        val anchor = ScrollAnchor(0, -76, 92)
+        val before = Info(listOf(Item(0, -75, 620)), 1, 116, 92, 0)
+        assertNull(before.indicatorMetrics(true, true, anchor))
+        val after = Info(listOf(Item(0, -76, 620)), 1, 116, 92, 0)
+        val metrics = after.indicatorMetrics(true, true, anchor)!!
+        assertEquals(0f, metrics.fraction, .0001f)
+        assertEquals(452f, metrics.range, .0001f)
+        assertNull(Info(listOf(Item(0, -42, 134)), 1, 116, 92, 0)
+            .indicatorMetrics(true, false, anchor))
+    }
+
     @Test fun measuredVariableRowsAndOversizedSingleItemRemainScrollable() {
         val list = Info(listOf(Item(0, -45, 70), Item(1, 33, 132)), 2, 100, 80, 8)
         val middle = list.indicatorMetrics(true, true)!!

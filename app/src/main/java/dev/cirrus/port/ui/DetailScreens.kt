@@ -108,6 +108,33 @@ private fun Modifier.subtitleAction(action: (() -> Unit)?): Modifier {
         .clickable(input, indication = null, role = Role.Button, onClick = action)
 }
 
+private data class DetailHeading(val title: String, val subtitle: AnnotatedString, val compactBody: Dp)
+
+@Composable
+private fun detailHeading(title: String, subtitle: AnnotatedString): DetailHeading {
+    val density = LocalDensity.current
+    // Nonlinear font scaling and CJK fallback can make the actual line boxes
+    // taller than the two requested lineHeight values. Measure once at the
+    // compact endpoint, never at intermediate frames of the transition.
+    val measurer = rememberTextMeasurer(cacheSize = 2)
+    val baseStyle = LocalTextStyle.current
+    val compactBody = remember(title, subtitle, baseStyle, measurer, density) {
+        val titlePx = measurer.measure(
+            title.ifBlank { "歌单" },
+            style = baseStyle.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+            maxLines = 1, softWrap = false,
+        ).size.height
+        val subtitlePx = measurer.measure(
+            subtitle, style = baseStyle.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+            maxLines = 1, softWrap = false,
+        ).size.height
+        with(density) {
+            maxOf(DETAIL_HEADER_COVER_COMPACT, (titlePx + subtitlePx).toDp() + 2.dp.roundToPx().toDp() * 2)
+        }
+    }
+    return DetailHeading(title, subtitle, compactBody)
+}
+
 /**
  * Upstream geometry from `PlaylistDetailView.xaml` / `AlbumDetailView.xaml` and
  * `PlaylistDetailView.xaml.cs` / `AlbumDetailView.xaml.cs`:
@@ -129,8 +156,7 @@ private fun CollapsingDetailHeader(
     scrollOffsetPx: State<Float>,
     contentWidth: Dp,
     coverUrl: String,
-    title: String,
-    subtitle: AnnotatedString,
+    heading: DetailHeading,
     onSubtitleClick: (() -> Unit)? = null,
     extendedInfo: @Composable () -> Unit,
     primaryActions: @Composable RowScope.() -> Unit,
@@ -138,6 +164,7 @@ private fun CollapsingDetailHeader(
 ) {
     val colors = LocalCirrusColors.current
     val density = LocalDensity.current
+    val (title, subtitle, compactBody) = heading
     // One shared 400 ms progress drives every geometry property from HeaderLayoutStates and
     // DualStateBorderComposition.ToggleCompact, so no property chases another animated target.
     val (progress, acrylicAlpha) = headerTransition(collapsed)
@@ -151,25 +178,6 @@ private fun CollapsingDetailHeader(
     val expandedWidth = contentWidth - DETAIL_HEADER_VIEW_MARGIN * 2
     val compactWidth = minOf(contentWidth, DETAIL_HEADER_MAX_WIDTH) - 64.dp
     val headerWidth = lerpDp(expandedWidth, compactWidth, progress)
-    // Nonlinear font scaling and CJK fallback can make the actual line boxes
-    // taller than the two requested lineHeight values. Measure once at the
-    // compact endpoint, never at intermediate frames of the transition.
-    val measurer = rememberTextMeasurer(cacheSize = 2)
-    val baseStyle = LocalTextStyle.current
-    val compactBody = remember(title, subtitle, baseStyle, measurer, density) {
-        val titlePx = measurer.measure(
-            title.ifBlank { "歌单" },
-            style = baseStyle.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-            maxLines = 1, softWrap = false,
-        ).size.height
-        val subtitlePx = measurer.measure(
-            subtitle, style = baseStyle.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-            maxLines = 1, softWrap = false,
-        ).size.height
-        with(density) {
-            maxOf(DETAIL_HEADER_COVER_COMPACT, (titlePx + subtitlePx).toDp() + 2.dp.roundToPx().toDp() * 2)
-        }
-    }
     val bodyHeight = lerpDp(DETAIL_HEADER_COVER_EXPANDED, compactBody, progress)
     val actionHeight = with(density) { maxOf(36.dp, 20.sp.toDp() + 8.dp) }
     val borderHeight = lerpDp(DETAIL_HEADER_EXPANDED_HEIGHT, compactBody + 16.dp, progress)
@@ -194,13 +202,12 @@ private fun CollapsingDetailHeader(
     val slidePx = with(density) { SHOW_TRANSLATION_X.roundToPx() }
     // Translate the entire measured surface. A large offset on children
     // would place compact controls outside their hit-test parent.
-    val travel = with(density) { DETAIL_HEADER_EXPANDED_HEIGHT.toPx() }
     val actionsScroll = rememberScrollState()
     LaunchedEffect(collapsed) { if (collapsed) actionsScroll.scrollTo(0) }
     Box(
         modifier = Modifier.offset(y = DETAIL_HEADER_VIEW_MARGIN)
             .size(headerWidth, borderHeight)
-            .graphicsLayer { translationY = travel * progress - scrollOffsetPx.value.coerceIn(0f, travel) }
+            .graphicsLayer { translationY = -scrollOffsetPx.value * (1f - progress) }
             .clip(CardShape).background(colors.cardFill).border(1.dp, colors.cardStroke, CardShape),
     ) {
         if (acrylicAlpha > 0f) {
@@ -316,6 +323,11 @@ private fun expandedDetailHeight(width: Dp): Dp {
 }
 
 @Composable
+private fun narrowCompactHeight() = with(LocalDensity.current) {
+    maxOf(DETAIL_HEADER_COMPACT_HEIGHT, 20.sp.toDp() + 16.sp.toDp() + 16.dp)
+}
+
+@Composable
 private fun NarrowDetailHeader(
     width: Dp,
     scrollOffsetPx: State<Float>,
@@ -334,9 +346,7 @@ private fun NarrowDetailHeader(
     val density = LocalDensity.current
     val expandedHeight = expandedDetailHeight(width)
     val margin = lerpDp(8.dp, 16.dp, progress)
-    val compactHeight = with(density) {
-        maxOf(DETAIL_HEADER_COMPACT_HEIGHT, 20.sp.toDp() + 16.sp.toDp() + 16.dp)
-    }
+    val compactHeight = narrowCompactHeight()
     val actionHeight = with(density) { maxOf(36.dp, 20.sp.toDp() + 8.dp) }
     val height = lerpDp(expandedHeight, compactHeight, progress)
     val pad = lerpDp(if (width < 280.dp) 8.dp else 16.dp, 8.dp, progress)
@@ -344,7 +354,6 @@ private fun NarrowDetailHeader(
     val gap = lerpDp(12.dp, 8.dp, progress)
     val contentWidth = (width - (margin + pad) * 2).coerceAtLeast(0.dp)
     val compactWidth = width - 48.dp
-    val travel = with(density) { expandedHeight.toPx() }
     var primaryPx by remember { mutableFloatStateOf(0f) }
     val primaryWidth = with(density) { primaryPx.toDp() }
     val actionsX = lerpDp(0.dp, (compactWidth - primaryWidth).coerceAtLeast(0.dp), progress)
@@ -359,7 +368,7 @@ private fun NarrowDetailHeader(
     Box(
         Modifier.offset(y = DETAIL_HEADER_VIEW_MARGIN)
             .width(width - margin * 2).height(height)
-            .graphicsLayer { translationY = travel * progress - scrollOffsetPx.value.coerceIn(0f, travel) }
+            .graphicsLayer { translationY = -scrollOffsetPx.value * (1f - progress) }
             .clip(CardShape)
             .background(colors.cardFill)
             .border(1.dp, colors.cardStroke, CardShape),
@@ -433,12 +442,13 @@ private fun NarrowDetailHeader(
 
 /**
  * `TrackListView Padding="16 304 16 80"` with the single `ViewHeader` morphing on top:
- * scrolling translates the expanded header up with the content; at offset >= 272 it becomes the
+ * scrolling translates the expanded header with the content until the list reaches the
  * inset 76 dp compact bar via `CollapsingDetailHeader`. The rounded track card stays continuous.
  */
 @Composable
 internal fun DetailScrollLayout(
     hasFooter: Boolean = false,
+    wideCompactHeight: Dp = DETAIL_HEADER_COMPACT_HEIGHT,
     header: @Composable (collapsed: Boolean, scrollOffsetPx: State<Float>, contentWidth: Dp) -> Unit,
     tracks: LazyListScope.() -> Unit,
 ) {
@@ -454,7 +464,11 @@ internal fun DetailScrollLayout(
         // every partially visible row off 16 dp above the gesture bar, even mid-scroll.
         val expandedHeight = expandedDetailHeight(contentWidth)
         val topSpace = expandedHeight + DETAIL_HEADER_VIEW_MARGIN * 2 + 4.dp
-        val collapsePx = with(density) { expandedHeight.toPx() }
+        val compactHeight = if (usesNarrowDetailHeader(contentWidth)) narrowCompactHeight() else wideCompactHeight
+        // The compact card remains visible. Only the part that disappears travels
+        // with the list, leaving the first row below the card at scrollbar zero.
+        val travel = (expandedHeight - compactHeight).coerceAtLeast(1.dp)
+        val collapsePx = with(density) { travel.roundToPx().toFloat() }
         val scrollOffsetPx = remember(listState, collapsePx) {
             derivedStateOf {
                 val index = listState.firstVisibleItemIndex
@@ -472,6 +486,7 @@ internal fun DetailScrollLayout(
         Box(Modifier.fillMaxSize()) {
             MotionColumn(
                 state = listState,
+                scrollAnchor = pageScrollAnchor(travel, compactHeight, topSpace),
                 modifier = Modifier
                     .fillMaxSize()
                     .recordBackdrop(LocalPageBackdrop.current)
@@ -569,8 +584,10 @@ internal fun PlaylistDetailContent(vm: CirrusViewModel, detail: PlaylistDetail) 
     val isSmartList = isLikelist
     val link = "https://music.163.com/#/playlist?id=${playlist.id}"
 
+    val heading = detailHeading(displayTitle, AnnotatedString(playlist.creatorName.ifBlank { "网易云音乐" }))
     DetailScrollLayout(
         hasFooter = tracks.isNotEmpty() || showUpdated,
+        wideCompactHeight = heading.compactBody + 16.dp,
         header = { collapsed, scrollOffsetPx, contentWidth ->
             val compact = usesNarrowDetailHeader(contentWidth)
             val labelsOnly = contentWidth < 176.dp + with(LocalDensity.current) { 14.sp.toDp() * 7 }
@@ -579,8 +596,7 @@ internal fun PlaylistDetailContent(vm: CirrusViewModel, detail: PlaylistDetail) 
                 scrollOffsetPx = scrollOffsetPx,
                 contentWidth = contentWidth,
                 coverUrl = playlist.coverUrl,
-                title = displayTitle,
-                subtitle = AnnotatedString(playlist.creatorName.ifBlank { "网易云音乐" }),
+                heading = heading,
                 onSubtitleClick = if (playlist.creatorId > 0) {
                     { vm.push(Route.User(playlist.creatorId)) }
                 } else null,
@@ -737,7 +753,14 @@ internal fun AlbumDetailContent(vm: CirrusViewModel, detail: AlbumDetail) {
     val link = "https://music.163.com/#/album?id=${album.id}"
 
     // AlbumDetailView.xaml mirrors PlaylistDetailView.xaml ViewHeader + TrackListViewStyle.
+    val credits = remember(album, vm) {
+        if (album.artists.any { it.name.isNotBlank() }) {
+            creditLinks(album.artists, null, TrackMetadata.Artists, vm::push)
+        } else AnnotatedString(album.artist.ifBlank { "网易云音乐" })
+    }
+    val heading = detailHeading(album.name.ifBlank { "专辑" }, credits)
     DetailScrollLayout(
+        wideCompactHeight = heading.compactBody + 16.dp,
         header = { collapsed, scrollOffsetPx, contentWidth ->
             val compact = usesNarrowDetailHeader(contentWidth)
             val labelsOnly = contentWidth < 176.dp + with(LocalDensity.current) { 14.sp.toDp() * 7 }
@@ -746,12 +769,7 @@ internal fun AlbumDetailContent(vm: CirrusViewModel, detail: AlbumDetail) {
                 scrollOffsetPx = scrollOffsetPx,
                 contentWidth = contentWidth,
                 coverUrl = album.coverUrl,
-                title = album.name.ifBlank { "专辑" },
-                subtitle = remember(album, vm) {
-                    if (album.artists.any { it.name.isNotBlank() }) {
-                        creditLinks(album.artists, null, TrackMetadata.Artists, vm::push)
-                    } else AnnotatedString(album.artist.ifBlank { "网易云音乐" })
-                },
+                heading = heading,
                 extendedInfo = {
                     if (album.publishTime > 0) {
                         Spacer(Modifier.height(8.dp))

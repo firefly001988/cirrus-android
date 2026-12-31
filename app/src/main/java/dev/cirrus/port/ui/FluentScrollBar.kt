@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -70,12 +71,35 @@ private const val TOUCH_IDLE = 500L
 private const val MOUSE_IDLE = 2000L
 private const val BAR_DP = 12f
 
+/** Offset of the first content item at collapse, in LazyList's unpadded coordinates.
+ * The rail itself starts below the compact header, in physical viewport coordinates. */
+internal data class ScrollAnchor(val index: Int, val offset: Int, val inset: Int) {
+    fun reached(info: LazyListLayoutInfo): Boolean {
+        val first = info.visibleItemsInfo.firstOrNull { it.index >= index } ?: return false
+        return first.index > index || first.offset <= offset
+    }
+}
+
+@Composable
+internal fun pageScrollAnchor(
+    collapse: Dp = PAGE_HEADER_HEIGHT,
+    compactHeight: Dp = collapse,
+    leadingItem: Dp? = null,
+): ScrollAnchor = with(LocalDensity.current) {
+    ScrollAnchor(
+        index = if (leadingItem == null) 0 else 1,
+        offset = (leadingItem?.roundToPx() ?: 0) - collapse.roundToPx(),
+        inset = PAGE_HEADER_TOP.roundToPx() + compactHeight.roundToPx(),
+    )
+}
+
 internal data class ScrollMetrics(
     val count: Int,
     val stride: Float,
     val viewport: Float,
     val range: Float,
     val fraction: Float,
+    val anchor: ScrollAnchor? = null,
 ) {
     val visibleRatio get() = viewport / (range + viewport)
 }
@@ -83,23 +107,31 @@ internal data class ScrollMetrics(
 /** Only the visible interval is measured. Its span includes spaces between
  * rows, but the very last item has no trailing spacing. Insets belong to
  * the content extent, not to the physical position of the thumb. */
-internal fun LazyListLayoutInfo.indicatorMetrics(canBack: Boolean, canForward: Boolean): ScrollMetrics? {
+internal fun LazyListLayoutInfo.indicatorMetrics(
+    canBack: Boolean, canForward: Boolean, anchor: ScrollAnchor? = null,
+): ScrollMetrics? {
     if ((!canBack && !canForward) || totalItemsCount <= 0) return null
-    val first = visibleItemsInfo.firstOrNull() ?: return null
+    val start = anchor?.index ?: 0
+    val offset = anchor?.offset ?: 0
+    val first = visibleItemsInfo.firstOrNull { it.index >= start } ?: return null
+    if (anchor != null && first.index == start && first.offset > offset) return null
     val last = visibleItemsInfo.last()
-    val viewport = viewportEndOffset.toFloat() - viewportStartOffset
+    val fullHeight = viewportEndOffset.toFloat() - viewportStartOffset
+    val viewport = fullHeight - (anchor?.inset ?: 0)
     val rows = last.index - first.index + 1
     if (viewport <= 0f || rows <= 0) return null
+    // A cover, carousel or spacer must never enter the average row height.
     val span = last.offset.toFloat() + last.size - first.offset
     val stride = ((span + mainAxisItemSpacing) / rows).coerceAtLeast(1f)
-    val range = span + (totalItemsCount - rows) * stride + beforeContentPadding + afterContentPadding - viewport
+    val range = span + (totalItemsCount - start - rows) * stride +
+        beforeContentPadding + offset + afterContentPadding - fullHeight
     if (range <= 0f) return null
     val fraction = when {
         !canBack -> 0f
         !canForward -> 1f
-        else -> ((first.index * stride - first.offset) / range).coerceIn(0f, 1f)
+        else -> (((first.index - start) * stride - first.offset + offset) / range).coerceIn(0f, 1f)
     }
-    return ScrollMetrics(totalItemsCount, stride, viewport, range, fraction)
+    return ScrollMetrics(totalItemsCount, stride, viewport, range, fraction, anchor)
 }
 
 /** Main-axis coordinates are physical. Only the mapping to item indices is
@@ -137,7 +169,7 @@ internal fun unobstructedLength(strip: Rect, player: Rect, horizontal: Boolean, 
     return if (horizontal) 0f else (player.top - gap - strip.top).coerceIn(0f, length)
 }
 
-private enum class ScrollMode { Unavailable, Idle, Panning, Hover, Press }
+private enum class ScrollMode { Unavailable, BeforeList, Idle, Panning, Hover, Press }
 private data class ScrollActivity(val mode: ScrollMode, val index: Int = 0, val offset: Int = 0)
 
 /** Freeze the mapping while dragging so an unusually tall header entering or
@@ -148,7 +180,9 @@ private class ThumbDrag(
     val origin: Float,
     info: LazyListLayoutInfo,
 ) {
-    private val measured = info.visibleItemsInfo.map { it.index to it.offset }
+    private val start = metrics.anchor?.index ?: 0
+    private val originOffset = metrics.anchor?.offset ?: 0
+    private val measured = info.visibleItemsInfo.filter { it.index >= start }.map { it.index to it.offset }
     private val end = measured.last().second + info.visibleItemsInfo.last().size + info.mainAxisItemSpacing
     var fraction by mutableFloatStateOf(metrics.fraction)
         private set
@@ -159,19 +193,19 @@ private class ThumbDrag(
         fraction = next
         val delta = (next - metrics.fraction) * metrics.range
         val count = minOf(list.layoutInfo.totalItemsCount, metrics.count)
-        if (count == 0) return
+        if (count <= start) return
         // Prefer the exact offsets of visible rows near the grip. For a long
         // seek ask LazyList for one new viewport, not all intermediate rows.
         val nearby = if (delta < end) measured.lastOrNull { it.second <= delta } else null
-        val offset = next * metrics.range
+        val offset = next * metrics.range - originOffset
         val index = when {
-            next <= 0f -> 0
+            next <= 0f -> start
             next >= 1f -> count - 1
             nearby != null -> nearby.first
-            else -> (offset / metrics.stride).toInt()
-        }.coerceIn(0, count - 1)
+            else -> start + (offset / metrics.stride).toInt()
+        }.coerceIn(start, count - 1)
         val remainder = when {
-            next == 0f -> 0f
+            next == 0f -> -originOffset.toFloat()
             next == 1f -> with(list.layoutInfo) {
                 val last = visibleItemsInfo.lastOrNull()
                 if (last != null && last.index == count - 1) {
@@ -179,9 +213,10 @@ private class ThumbDrag(
                 } else 0f
             }
             nearby != null -> delta - nearby.second
-            else -> offset - index * metrics.stride
+            else -> offset - (index - start) * metrics.stride
         }
-        list.requestScrollToItem(index, remainder.roundToInt().coerceAtLeast(0))
+        // A partial leading spacer is intentional, e.g. the 36 dp gap over the first track.
+        list.requestScrollToItem(index, remainder.roundToInt().coerceAtLeast(if (index == start) -originOffset else 0))
     }
 }
 
@@ -191,7 +226,9 @@ private class ScrollIndicator(
     val rtl: Boolean,
     val density: Float,
     val player: PlayerTransition?,
+    val anchor: ScrollAnchor?,
 ) {
+    private val inset = anchor?.inset?.toFloat() ?: 0f
     val opacity = Animatable(0f)
     val expansion = Animatable(0f)
     var coordinates: LayoutCoordinates? = null
@@ -205,6 +242,7 @@ private class ScrollIndicator(
     fun activity(focused: Boolean): ScrollActivity {
         val mode = when {
             !focused || !(list.canScrollBackward || list.canScrollForward) -> ScrollMode.Unavailable
+            anchor != null && !anchor.reached(list.layoutInfo) -> ScrollMode.BeforeList
             pressed -> ScrollMode.Press
             hover -> ScrollMode.Hover
             list.isScrollInProgress -> ScrollMode.Panning
@@ -225,7 +263,7 @@ private class ScrollIndicator(
             else expansion.snapTo(value)
         }
         when (mode) {
-            ScrollMode.Unavailable -> {
+            ScrollMode.Unavailable, ScrollMode.BeforeList -> {
                 release()
                 hover = false
                 expansion.snapTo(0f)
@@ -274,11 +312,11 @@ private class ScrollIndicator(
         return unobstructedLength(strip, bar, horizontal, gap = 4f * density)
     }
 
-    fun metrics(): ScrollMetrics? = list.layoutInfo.indicatorMetrics(list.canScrollBackward, list.canScrollForward)
+    fun metrics(): ScrollMetrics? = list.layoutInfo.indicatorMetrics(list.canScrollBackward, list.canScrollForward, anchor)
 
     fun rail(size: Size, metrics: ScrollMetrics): ScrollRail? {
         if ((if (horizontal) size.height else size.width) < band) return null
-        return scrollRail(available(size), density, metrics.visibleRatio, (horizontal && rtl) != list.layoutInfo.reverseLayout)
+        return scrollRail(available(size) - inset, density, metrics.visibleRatio, (horizontal && rtl) != list.layoutInfo.reverseLayout)
     }
 
     fun release() {
@@ -300,7 +338,7 @@ private class ScrollIndicator(
             return
         }
         val p = change.position
-        val axis = if (horizontal) p.x else p.y
+        val axis = if (horizontal) p.x else p.y - inset
         val edge = when {
             horizontal -> size.height - p.y
             atLeft -> p.x
@@ -356,10 +394,19 @@ private class ScrollIndicator(
             val direction = if ((axis < thumb) != track.reverse) -1f else 1f
             val step = direction * if (arrow) 16f * density else metrics.viewport * .9f
             repeating = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                list.scrollBy(step)
-                if (arrow) {
+                suspend fun scrollStep(): Float {
+                    if (anchor != null && step < 0f) {
+                        val position = metrics() ?: return 0f
+                        if (position.range * position.fraction <= -step) {
+                            list.scrollToItem(anchor.index, -anchor.offset)
+                            return 0f
+                        }
+                    }
+                    return list.scrollBy(step)
+                }
+                if (scrollStep() != 0f && arrow) {
                     delay(HOVER_DELAY)
-                    while (list.scrollBy(step) != 0f) delay(50L)
+                    while (scrollStep() != 0f) delay(50L)
                 }
             }
         }
@@ -369,7 +416,7 @@ private class ScrollIndicator(
 
     fun paint(canvas: DrawScope, colors: CirrusColors) = with(canvas) {
         val alpha = opacity.value
-        if (alpha <= 0f) return@with
+        if (alpha <= 0f || anchor?.reached(list.layoutInfo) == false) return@with
         val grip = drag
         val metrics = grip?.metrics ?: metrics() ?: return@with
         val track = rail(size, metrics) ?: return@with
@@ -381,7 +428,7 @@ private class ScrollIndicator(
         val center = if (atLeft) inset else cross - inset
         val width = (2f + 4f * expanded) * scale
 
-        fun point(along: Float, across: Float) = if (horizontal) Offset(along, across) else Offset(across, along)
+        fun point(along: Float, across: Float) = if (horizontal) Offset(along, across) else Offset(across, along + this@ScrollIndicator.inset)
         fun pill(offset: Float, length: Float, middle: Float, thickness: Float, color: Color) {
             val origin = point(offset, middle - thickness / 2)
             val extent = if (horizontal) Size(length, thickness) else Size(thickness, length)
@@ -421,6 +468,7 @@ internal fun WithScrollIndicator(
     modifier: Modifier,
     list: LazyListState,
     horizontal: Boolean,
+    anchor: ScrollAnchor?,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = LocalCirrusColors.current
@@ -429,8 +477,8 @@ internal fun WithScrollIndicator(
     val player = LocalScrollBarPlayer.current
     val effects = LocalAdvancedEffects.current
     val window = LocalWindowInfo.current
-    val bar = remember(list, horizontal, rtl, density, player) {
-        ScrollIndicator(list, horizontal, rtl, density, player)
+    val bar = remember(list, horizontal, rtl, density, player, anchor) {
+        ScrollIndicator(list, horizontal, rtl, density, player, anchor)
     }
     // Only the draw pass observes position and animation frames. No state
     // read by the lazy list composition changes while dragging or fading.

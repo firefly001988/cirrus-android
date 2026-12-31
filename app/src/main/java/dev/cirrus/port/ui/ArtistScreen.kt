@@ -179,15 +179,23 @@ internal fun ArtistDetailContent(
         val actionsTop = avatar + 8.dp + titleHeight + subtitleHeight + 8.dp
         val actionHeight = with(LocalDensity.current) { maxOf(40.dp, 20.sp.toDp() + 8.dp) }
         val separateActions = narrow || tracks.isEmpty()
+        val heroHeight = actionsTop + if (separateActions) actionHeight + 12.dp else 0.dp
+        val spacing = 16.dp
+        val firstSection = heroHeight + if (tracks.isEmpty()) spacing else 0.dp
+        val collapse = (firstSection + PAGE_HEADER_TOP - PAGE_CONTENT_TOP).coerceAtLeast(1.dp)
+        val density = LocalDensity.current
+        val estimated = with(density) { heroHeight.roundToPx() + if (tracks.isEmpty()) 0 else actionHeight.roundToPx() }
+        var headerPx by remember(estimated, paneWidth) { mutableIntStateOf(estimated) }
         MotionColumn(
+            scrollAnchor = pageScrollAnchor(collapse, PAGE_HEADER_HEIGHT, with(density) { headerPx.toDp() } + spacing),
             state = list, modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
             contentPadding = PaddingValues(start = inset, end = inset, top = 16.dp, bottom = PlayerBarReserve),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(spacing),
         ) {
             item(key = "artist-header") {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().onSizeChanged { headerPx = it.height }) {
                     // The list reserves the expanded header's footprint throughout the transition.
-                    Spacer(Modifier.height(actionsTop + if (separateActions) actionHeight + 12.dp else 0.dp))
+                    Spacer(Modifier.height(heroHeight))
                     if (tracks.isNotEmpty()) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = actionHeight),
@@ -235,7 +243,7 @@ internal fun ArtistDetailContent(
             }
         }
         ArtistHeader(
-            artist, lines, list, paneWidth, innerWidth, narrow, avatar, titleHeight, subtitleHeight, actionHeight,
+            artist, lines, list, paneWidth, innerWidth, narrow, avatar, titleHeight, subtitleHeight, actionHeight, collapse,
             Modifier.align(Alignment.TopCenter), actions,
         )
     }
@@ -262,8 +270,7 @@ private fun artistSubtitleLines(subtitle: String, width: Dp): List<String> {
     }
 }
 
-/** ArtistDetailView.xaml.cs clamps the desktop scroll translation at 264 dp.
- * The same avatar, title and controls move between a column and the acrylic row. */
+/** The same avatar, title and controls move into the acrylic row when the first section reaches it. */
 @Composable
 private fun ArtistHeader(
     artist: ArtistRef,
@@ -276,11 +283,12 @@ private fun ArtistHeader(
     titleHeight: Dp,
     subtitleHeight: Dp,
     actionHeight: Dp,
+    collapse: Dp,
     modifier: Modifier,
     actions: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val travel = with(density) { (avatar + 64.dp).roundToPx() }
+    val travel = with(density) { collapse.roundToPx() }
     val collapsed by remember(list, travel) {
         derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= travel }
     }

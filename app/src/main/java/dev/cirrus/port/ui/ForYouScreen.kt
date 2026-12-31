@@ -96,6 +96,7 @@ private fun ForYouContent(vm: CirrusViewModel, data: ForYouData, list: LazyListS
         return
     }
     MotionColumn(
+        scrollAnchor = pageScrollAnchor(),
         state = list, modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
         contentPadding = PaddingValues(start = PAGE_CONTENT_HORIZONTAL, end = PAGE_CONTENT_HORIZONTAL, top = top, bottom = PlayerBarReserve),
         verticalArrangement = Arrangement.spacedBy(16.dp),

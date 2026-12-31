@@ -26,7 +26,10 @@ import dev.cirrus.port.CirrusViewModel
 import dev.cirrus.port.KeyboardShortcuts
 import dev.cirrus.port.MainActivity
 import dev.cirrus.port.TextInputState
+import dev.cirrus.port.Route
 import dev.cirrus.port.captureDeviceFrame
+import dev.cirrus.port.data.AmllMirror
+import dev.cirrus.port.data.LyricStyle
 import dev.cirrus.port.data.UserProfile
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.*
@@ -117,7 +120,7 @@ class SettingsInteractionTest {
         for (path in listOf(
             "JetBrains/kotlin", "Kotlin/kotlinx.coroutines", "androidx/androidx", "androidx/media",
             "coil-kt/coil", "square/okhttp", "zxing/zxing", "microsoft/fluentui-system-icons",
-            "HyPlayer/HyPlayer", "HyPlayer/HyPlayer.NeteaseProvider",
+            "amll-dev/amll-ttml-db", "HyPlayer/HyPlayer", "HyPlayer/HyPlayer.NeteaseProvider",
         )) checkLink(path, path)
         ui.onNodeWithText("开源项目引用").performScrollTo().performClick()
         ui.onNodeWithText("项目信息").performScrollTo().performClick()
@@ -154,6 +157,161 @@ class SettingsInteractionTest {
             }
         }
         frame("project-narrow-credits")
+    }
+
+    @Test fun amllPreferenceIsPersistentAndIndependentOfWordAnimation() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val original = model.preferAmll
+        val wordHighlighting = model.wordHighlighting
+        try {
+            ui.runOnIdle { model.updatePreferAmll(true) }
+            render { SettingsScreen(model) }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+            val toggle = ui.onNodeWithContentDescription("优先使用 AMLL 歌词")
+            toggle.performScrollTo().assertIsOn()
+            frame("amll-enabled")
+            toggle.performClick().assertIsOff()
+            ui.runOnIdle {
+                assertFalse(model.prefs.getBoolean("prefer_amll", true))
+                assertFalse(model.preferAmll)
+                assertEquals(wordHighlighting, model.wordHighlighting)
+            }
+            toggle.performClick().assertIsOn()
+            ui.runOnIdle { assertTrue(model.prefs.getBoolean("prefer_amll", false)) }
+        } finally { ui.runOnUiThread { model.updatePreferAmll(original) } }
+    }
+
+    @Test fun lyricStyleHelpSitsBesideItsLabelAndSupportsHoverAndTap() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val previous = model.lyricStyle
+        ui.runOnIdle { model.push(Route.Settings) }
+        ui.waitForIdle()
+        ui.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("外观"))).performScrollToIndex(2)
+        val info = ui.onNodeWithContentDescription("逐字歌词样式说明").performScrollTo().assertIsDisplayed()
+        val label = ui.onNodeWithText("逐字歌词样式").fetchSemanticsNode().boundsInRoot
+        val icon = info.fetchSemanticsNode().boundsInRoot
+        assertTrue(icon.left >= label.right - 1 && icon.left - label.right < with(ui.density) { 6.dp.toPx() })
+        assertEquals(label.center.y, icon.center.y, 1f)
+        val tip = ui.onNodeWithText("英语、法语", substring = true, useUnmergedTree = true)
+        tip.assertDoesNotExist()
+        try {
+            ui.mainClock.autoAdvance = false
+            info.performMouseInput { enter(center) }
+            ui.mainClock.advanceTimeBy(300)
+            tip.assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(520)
+            val bounds = tip.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("hint covers the info icon", bounds.bottom <= icon.top || bounds.top >= icon.bottom)
+            frame("lyric-style-hint")
+            info.performMouseInput { moveTo(Offset(center.x, -height.toFloat())); exit() }
+            ui.mainClock.advanceTimeBy(200)
+            tip.assertDoesNotExist()
+        } finally { ui.mainClock.autoAdvance = true }
+        info.performTouchInput { click(center) }
+        ui.onNodeWithText("逐字歌词样式说明").assertIsDisplayed()
+        tip.assertIsDisplayed()
+        frame("lyric-style-help")
+        ui.onNodeWithText("确定").performClick()
+        ui.waitForIdle()
+        tip.assertDoesNotExist()
+        assertEquals(previous, model.lyricStyle)
+    }
+
+    @Test fun lyricStyleSwitchKeepsItsValueWhenWordHighlightingIsDisabled() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val originalGlow = model.lyricStyle
+        val originalHighlight = model.wordHighlighting
+        val originalSaver = model.batterySaver
+        val originalSource = model.preferAmll
+        try {
+            ui.runOnIdle {
+                model.updateBatterySaver(false)
+                model.updateWordHighlighting(true)
+                model.updateLyricStyle(LyricStyle.Word)
+            }
+            render(dark = true) { SettingsScreen(model) }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+            val style = ui.onNodeWithContentDescription("逐字歌词样式")
+            style.performScrollTo().assertIsEnabled().performClick()
+            ui.onNode(hasText("辉光 · 分词") and isSelected()).assertIsDisplayed()
+            frame("lyric-style")
+            ui.onNodeWithText("经典").performClick()
+            ui.runOnIdle {
+                assertEquals(LyricStyle.Classic, model.lyricStyle)
+                assertEquals("Classic", model.prefs.getString("lyric_style", null))
+                model.updateWordHighlighting(false)
+            }
+            style.assertIsNotEnabled()
+            ui.runOnIdle { model.updateWordHighlighting(true) }
+            style.assertIsEnabled().performClick()
+            ui.onNode(hasText("经典") and isSelected()).assertIsDisplayed()
+            ui.onNodeWithText("辉光 · 单字").performClick()
+            ui.runOnIdle { assertEquals(LyricStyle.Character, model.lyricStyle) }
+            style.performClick()
+            ui.onNodeWithText("辉光 · 分词").performClick()
+            ui.runOnIdle {
+                assertEquals(LyricStyle.Word, model.lyricStyle)
+                assertEquals("Word", model.prefs.getString("lyric_style", null))
+                assertEquals(originalSource, model.preferAmll)
+            }
+        } finally {
+            ui.runOnUiThread {
+                model.updateLyricStyle(originalGlow)
+                model.updateWordHighlighting(originalHighlight)
+                model.updateBatterySaver(originalSaver)
+            }
+        }
+    }
+
+    @Test fun customMirrorSelectionIsValidatedTestableAndReversible() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val original = model.amllMirrors
+        val fastest = model.fastestAmllMirror
+        val selected = model.amllMirror?.key ?: AmllMirror.AUTO
+        val address = "https://example.org/proxy"
+        var open by mutableStateOf(true)
+        try {
+            render {
+                if (open) AmllMirrorDialog(model, measure = {
+                    when {
+                        it.custom -> 36L
+                        it == AmllMirror.github -> 145L
+                        it.key == "gdba" -> 89L
+                        else -> null
+                    }
+                }) { open = false }
+            }
+            val field = ui.onNodeWithContentDescription("镜像地址")
+            field.performScrollTo().performTextInput("invalid")
+            // The platform keyboard changes the dialog's window independently of Compose's test clock.
+            ui.waitForIdle()
+            ui.onNodeWithText("输入代理前缀", substring = true).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("添加").performScrollTo().assertIsDisplayed().performClick()
+            frame("mirror-address-error")
+            ui.onNodeWithText("请输入有效的 HTTPS 镜像地址。").assertIsDisplayed()
+            field.performTextReplacement(address)
+            ui.onNodeWithText("添加").performScrollTo().assertIsDisplayed().performClick()
+            ui.onNodeWithText("example.org").performScrollTo().assertIsSelected()
+            frame("mirror-settings")
+            ui.onNodeWithText("测试延迟").performScrollTo().performClick()
+            ui.onNodeWithText("36 ms").performScrollTo().assertIsDisplayed()
+            frame("mirror-dialog")
+            ui.onNodeWithText("保存").performClick()
+            ui.waitForIdle()
+            ui.runOnIdle {
+                assertEquals(address, model.amllMirror?.key)
+                assertEquals("gdba", model.fastestAmllMirror?.key)
+                assertEquals(address, model.prefs.getString("amll_mirror", null))
+                assertTrue(address in model.prefs.getStringSet("amll_custom_mirrors", emptySet()).orEmpty())
+                open = true
+            }
+            ui.onNodeWithContentDescription("移除 example.org").performScrollTo().performClick()
+            ui.onNodeWithText("example.org").assertDoesNotExist()
+            ui.onNodeWithText("自动选择").assertIsSelected()
+            ui.onNodeWithText("取消").performClick()
+            ui.waitForIdle()
+            assertEquals(address, model.amllMirror?.key)
+        } finally { ui.runOnUiThread { model.updateAmllMirrors(original, selected, fastest) } }
     }
 
     @Test fun keyboardPreviewDoesNotCommitUntilEnter() {

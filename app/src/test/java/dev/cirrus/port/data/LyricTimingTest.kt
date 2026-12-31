@@ -20,6 +20,14 @@ class LyricTimingTest {
         assertEquals("乙", lines[1].translation)
     }
 
+    @Test fun yrcPaddingDoesNotDisplaceOrDisableWordHighlighting() {
+        val raw = "[200,1600](200,100,0) (300,400,0)   A(700,100,0)  (800,1000,0)B"
+        val line = parseLyricsWithB2B(null, b2b = raw).single()
+        assertEquals("A  B", line.text)
+        assertEquals(line.text, line.fragments.joinToString("") { it.text })
+        assertEquals(300L, line.fragments.first().startMs)
+    }
+
     @Test fun wordOnlyResponsesWorkWithBothKindsOfSecondaryText() {
         val raw = "[10000,2000](10000,500,0)Alpha(10500,1500,0) beta\n[12000,1000](12000,1000,0)Gamma"
         val lines = parseLyricsWithB2B(

@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -320,20 +321,28 @@ class PlayerSurfaceTest {
         try {
             openLightPanel(model)
             val slider = ui.onNodeWithContentDescription("应用音量").assertIsDisplayed()
-            // The audio popup has its own window. Let its position settle
-            // before recording the first level, including under load.
-            ui.waitForIdle()
-            ui.mainClock.advanceTimeBy(500)
-            ui.waitForIdle()
+            val thickness = with(ui.density) { 14.dp.toPx() }
+            val radius = (thickness * .5f).toInt()
             fun level(value: Int) = slider.run {
                 performSemanticsAction(SemanticsActions.SetProgress) { it(value.toFloat()) }
                 frame("volume-$value")
-                captureToImage().toPixelMap()
+                // The system window can still be moving after Compose is idle.
+                // Check the rail's vertical position at its midpoint independently
+                // of the horizontal fill being tested.
+                lateinit var pixels: PixelMap
+                ui.waitUntil(5_000) {
+                    pixels = captureToImage().toPixelMap()
+                    val x = pixels.width / 2
+                    val top = pixels.height / 2 - radius
+                    val bottom = pixels.height / 2 + radius
+                    pixels[x, top - 2].red - pixels[x, top + 2].red > .05f &&
+                        pixels[x, bottom + 2].red - pixels[x, bottom - 2].red > .05f
+                }
+                pixels
             }
             val zero = level(0)
             val low = level(1)
             val full = level(100)
-            val thickness = with(ui.density) { 14.dp.toPx() }
             // Read the blue foreground in each frame independently. A pixel
             // difference between two popup frames includes background motion.
             fun filled(pixel: Color) = pixel.blue - pixel.red > .16f

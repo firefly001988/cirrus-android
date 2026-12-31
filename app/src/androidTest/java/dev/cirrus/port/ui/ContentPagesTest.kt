@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
@@ -328,6 +329,61 @@ class ContentPagesTest {
         assertTrue(play.right < save.left && save.right < more.left)
         assertEquals(with(ui.density) { 32.dp.toPx() }, more.width, 1.5f)
         frame("album-long-title")
+    }
+
+    @Test fun trackListThumbCanReturnToTheFoldedPlaylistWithoutReopeningTheBanner() {
+        val model = ui.runOnIdle { vm }
+        val source = PlaylistRef(452, "云图", art, creatorName = "Cirrus Studio", creatorId = 93)
+        val tracks = List(76) { i ->
+            Track(820L + i, "Track ${i + 1}", listOf(ArtistRef(93, "Cirrus Studio")),
+                AlbumRef(391, "Cloud Forms", art), art, 160_000L + i * 1000)
+        }
+        render { PlaylistDetailContent(model, PlaylistDetail(source, tracks)) }
+        val rail = ui.onNode(hasScrollToIndexAction())
+        val title = ui.onNodeWithText(source.name, useUnmergedTree = true)
+        val expanded = title.fetchSemanticsNode().boundsInRoot
+        ui.mainClock.autoAdvance = false
+        try {
+            rail.performMouseInput { enter(Offset(width - 6.dp.toPx(), 130.dp.toPx())) }
+            frame("playlist-expanded")
+            rail.performMouseInput { moveTo(center); exit() }
+            rail.performScrollToIndex(1)
+            ui.mainClock.advanceTimeBy(620)
+            val compact = title.fetchSemanticsNode().boundsInRoot
+            assertTrue("playlist title should collapse", compact.height < expanded.height)
+            rail.performMouseInput { enter(Offset(width - 6.dp.toPx(), 120.dp.toPx())) }
+            ui.mainClock.advanceTimeBy(300)
+            frame("playlist-folded")
+            // The thumb moves with the available viewport. Locate its ink below
+            // the arrow cap rather than assuming the same grip point on a phone.
+            val surface = rail.captureToImage().toPixelMap()
+            val x = surface.width - with(ui.density) { 6.dp.roundToPx() }
+            val afterCap = with(ui.density) { 106.dp.roundToPx() }
+            val thumb = (afterCap until surface.height - afterCap).first { surface[x, it].red < .75f }
+            rail.performMouseInput {
+                moveTo(Offset(x.toFloat(), thumb + 8.dp.toPx()))
+                press()
+                moveTo(Offset(x.toFloat(), height - 1f), 190)
+            }
+            frame("playlist-at-end")
+            ui.onNodeWithText("Track 76", useUnmergedTree = true).assertIsDisplayed()
+            rail.performMouseInput {
+                moveTo(Offset(x.toFloat(), 50.dp.toPx()), 140)
+                release()
+            }
+            frame("playlist-at-start")
+            val returned = title.fetchSemanticsNode().boundsInRoot
+            assertEquals("the compact title should stay pinned", compact.top, returned.top, 1.5f)
+            val firstRow = ui.onNodeWithText("Track 1", useUnmergedTree = true)
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val playAll = ui.onNode(hasText("播放全部") or hasContentDescription("播放全部"))
+                .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("first track obscured by compact bar", firstRow.top > playAll.bottom)
+            rail.performMouseInput { moveTo(center); exit() }
+            rail.performScrollToIndex(0)
+            frame("playlist-expanded-again")
+            assertEquals(expanded.top, title.fetchSemanticsNode().boundsInRoot.top, 1.5f)
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
     @Test fun compactDetailKeepsBothLinesReadableAtLargeTextSize() {

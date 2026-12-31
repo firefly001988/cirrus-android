@@ -41,7 +41,14 @@ fun parseLyricsWithB2B(
 
     val pieces = timed.ifEmpty {
         words.map { row ->
-            MutableLyricLine(row.startMs, row.text, row.durationMs, row.fragments.toMutableList()).apply {
+            // A YRC-only line is trimmed for display. Keep internal separators,
+            // but give the glyph renderer the same UTF-16 offsets as the label.
+            val from = row.fragments.indexOfFirst { it.text.isNotBlank() }
+            val to = row.fragments.indexOfLast { it.text.isNotBlank() }
+            val fragments = row.fragments.subList(from, to + 1).toMutableList()
+            fragments[0] = fragments.first().let { it.copy(text = it.text.trimStart()) }
+            fragments[fragments.lastIndex] = fragments.last().let { it.copy(text = it.text.trimEnd()) }
+            MutableLyricLine(row.startMs, row.text, row.durationMs, fragments).apply {
                 wordMs = row.startMs
             }
         }

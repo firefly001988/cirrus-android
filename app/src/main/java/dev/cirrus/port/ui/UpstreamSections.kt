@@ -80,8 +80,10 @@ internal fun TrackCollection(
 ) {
     val colors = LocalCirrusColors.current
     val total = remember(tracks) { formatTotalDuration(tracks.sumOf { it.durationMs }) }
+    val leadingSpace = contentTop + 8.dp
     MotionColumn(
         state = list,
+        scrollAnchor = pageScrollAnchor(PAGE_HEADER_HEIGHT + contentTop - PAGE_CONTENT_TOP, leadingItem = leadingSpace),
         modifier = Modifier.fillMaxSize().padding(horizontal = PAGE_CONTENT_HORIZONTAL)
             .recordBackdrop(LocalPageBackdrop.current)
             .drawBehind {
@@ -101,7 +103,7 @@ internal fun TrackCollection(
             },
         contentPadding = PaddingValues(bottom = PlayerBarReserve),
     ) {
-        item("top") { Spacer(Modifier.height(contentTop + 8.dp)) }
+        item("top") { Spacer(Modifier.height(leadingSpace)) }
         itemsIndexed(tracks, key = { index, track -> "track-$index-${track.id}" }) { index, track ->
             TrackRow(
                 track = track, index = index + 1, onNavigate = vm::push,

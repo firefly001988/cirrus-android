@@ -21,6 +21,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.ViewModelProvider
+import dev.cirrus.port.CirrusViewModel
+import dev.cirrus.port.data.AlbumRef
+import dev.cirrus.port.data.BannerItem
+import dev.cirrus.port.data.PlaylistRef
 import dev.cirrus.port.MainActivity
 import dev.cirrus.port.R
 import dev.cirrus.port.captureDeviceFrame
@@ -89,6 +94,127 @@ class ScrollIndicatorTest {
         val pixels = viewport.captureToImage().toPixelMap()
         val x = pixels.width - with(ui.density) { atDp.dp.roundToPx() }
         return (0 until pixels.height).count { pixels[x, it].red < .77f }
+    }
+
+    @Composable
+    private fun BannerList(count: Int = 80) {
+        MotionColumn(
+            modifier = Modifier.size(268.dp, 320.dp).background(Color.White).testTag("viewport"),
+            state = list,
+            scrollAnchor = pageScrollAnchor(180.dp, 76.dp, 216.dp),
+        ) {
+            item("banner") { Spacer(Modifier.fillMaxWidth().height(216.dp)) }
+            items(count) { i ->
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable { taps++ }) {
+                    Text("曲目 ${i + 1}", Modifier.align(Alignment.CenterStart).padding(start = 12.dp))
+                }
+            }
+        }
+    }
+
+    @Test fun discoveryWaitsForTheActualCarouselToLeaveEvenAfterTheTitleFolds() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val art = "android.resource://dev.cirrus.port.debug/" + R.drawable.menu_browse
+        val sample = BrowseData(
+            banners = listOf(BannerItem(9, art, targetType = 10, targetId = 54, title = "测试横幅")),
+            playlists = List(8) { PlaylistRef(it.toLong() + 1, "歌单 ${it + 1}", art) },
+            newTracks = List(8) { Track(it.toLong() + 21, "测试歌曲 ${it + 1}", coverUrl = art) },
+            newAlbums = listOf(AlbumRef(52, "测试专辑", art)), charts = emptyList(), artists = emptyList(),
+        )
+        render {
+            Box(Modifier.widthIn(max = 720.dp).heightIn(max = 560.dp).fillMaxSize().background(Color.White).testTag("viewport")) {
+                CollectionPage("发现", list = list) { state, top -> BrowseContent(model, sample, state, top) }
+            }
+        }
+        try {
+            val title = with(ui.density) { PAGE_HEADER_HEIGHT.roundToPx() }
+            fun atEdge() = viewport.performMouseInput { moveTo(Offset(width - 6.dp.toPx(), 134.dp.toPx())) }
+            ui.runOnIdle { list.requestScrollToItem(0, title + 1) }
+            advance(600)
+            viewport.performMouseInput { enter(center) }
+            atEdge()
+            advance(700)
+            frame("discover-banner")
+            assertEquals(0, ink(6))
+            ui.runOnIdle { list.requestScrollToItem(1, 0) }
+            advance(200)
+            viewport.performMouseInput { moveTo(center) }
+            atEdge()
+            advance(700)
+            frame("discover-list")
+            val heading = ui.onNodeWithText("精选歌单").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val header = ui.onNodeWithText("发现").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("first shelf is behind the compact header", heading.top > header.bottom)
+            assertTrue("missing rail on the first shelf", ink(6) > 0)
+            viewport.performMouseInput {
+                press()
+                moveTo(Offset(width - 6.dp.toPx(), height - 1f), 210)
+                release()
+            }
+            advance(400)
+            assertFalse("bottom must land on the final shelf", list.canScrollForward)
+            frame("discover-end")
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun railWaitsForCollapseAndDragStopsAtTheFirstContentRow() {
+        render { BannerList() }
+        val px = with(ui.density) { 180.dp.roundToPx() }
+        try {
+            ui.runOnIdle { list.requestScrollToItem(0, px - 1) }
+            advance(200)
+            viewport.performMouseInput { enter(Offset(width - 5.dp.toPx(), 120.dp.toPx())) }
+            advance(700)
+            assertEquals(0, ink(3))
+            frame("before-collapse")
+            viewport.performMouseInput { moveTo(center); exit() }
+            ui.runOnIdle { list.requestScrollToItem(0, px) }
+            advance(100)
+            viewport.performMouseInput { enter(Offset(width - 6.dp.toPx(), 121.dp.toPx())) }
+            advance(750)
+            assertTrue(ink(6) > 0)
+            val image = viewport.captureToImage().toPixelMap()
+            val x = image.width - with(ui.density) { 6.dp.roundToPx() }
+            val top = with(ui.density) { 92.dp.roundToPx() }
+            assertTrue("drag rail overlaps the compact header", (0 until top).none { image[x, it].red < .77f })
+            frame("collapsed")
+            viewport.performMouseInput {
+                press()
+                moveTo(Offset(width - 6.dp.toPx(), height - 1f), 160)
+            }
+            advance(280)
+            assertFalse(list.canScrollForward)
+            frame("anchor-end")
+            viewport.performMouseInput {
+                moveTo(Offset(width - 6.dp.toPx(), 24.dp.toPx()), 160)
+                release()
+            }
+            advance(260)
+            assertEquals(0, list.firstVisibleItemIndex)
+            assertEquals("dragging to the top must keep the header folded", px, list.firstVisibleItemScrollOffset)
+            assertEquals(0, taps)
+            frame("anchor-return")
+            viewport.performMouseInput { moveTo(center); exit() }
+            ui.runOnIdle { list.requestScrollToItem(0, px - 1) }
+            advance(64)
+            assertEquals("hide immediately on expansion", 0, ink(3))
+        } finally { ui.mainClock.autoAdvance = true }
+    }
+
+    @Test fun shortBannerOnlyPageDoesNotExposeOrCaptureAnEdgeControl() {
+        render { BannerList(count = 3) }
+        try {
+            ui.runOnIdle { list.requestScrollToItem(3) }
+            advance(120)
+            assertTrue(list.canScrollBackward)
+            assertFalse(list.canScrollForward)
+            viewport.performMouseInput { enter(Offset(width - 6.dp.toPx(), 226.dp.toPx())) }
+            advance(800)
+            assertEquals(0, ink(3))
+            viewport.performMouseInput { press(); release() }
+            advance(100)
+            assertEquals(1, taps)
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
     @Test fun touchAtTheEdgeStillPlaysAndScrollsAndTheThinIndicatorFades() {

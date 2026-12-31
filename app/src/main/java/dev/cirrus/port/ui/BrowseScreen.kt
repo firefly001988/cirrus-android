@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -98,7 +99,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class BrowseData(
+internal data class BrowseData(
     val banners: List<BannerItem>,
     val playlists: List<PlaylistRef>,
     val newTracks: List<Track>,
@@ -156,18 +157,38 @@ fun BrowseScreen(vm: CirrusViewModel) {
 }
 
 @Composable
-private fun BrowseContent(vm: CirrusViewModel, data: BrowseData, list: LazyListState, top: Dp) {
+internal fun BrowseContent(vm: CirrusViewModel, data: BrowseData, list: LazyListState, top: Dp) {
     val newTracksSource = remember { PlaybackSource(SourceKind.BrowseNew) }
     val adaptive = LocalAdaptiveLayout.current
     val compact = adaptive.isCompact
+    val sectionGap = 16.dp
     MotionColumn(
         state = list, modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
+        // Keep the first shelf at the regular list inset, clear of the sticky title.
+        scrollAnchor = if (data.banners.isEmpty()) pageScrollAnchor()
+            else pageScrollAnchor().copy(index = 1, offset = 0),
         contentPadding = PaddingValues(start = PAGE_CONTENT_HORIZONTAL, end = PAGE_CONTENT_HORIZONTAL, top = top, bottom = PlayerBarReserve),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(sectionGap),
     ) {
         if (data.banners.isNotEmpty()) {
             item(key = "banners") {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                // LazyColumn still places items inside its top padding. Fold the
+                // last strip into the header, then remove the hit target as well.
+                val effects = LocalAdvancedEffects.current
+                val banner = Modifier.fillMaxWidth().layout { measurable, constraints ->
+                    val card = measurable.measure(constraints)
+                    val extent = card.height + sectionGap.roundToPx()
+                    val fade = 32.dp.toPx()
+                    layout(card.width, card.height) {
+                        val left = extent - list.firstVisibleItemScrollOffset
+                        if (list.firstVisibleItemIndex == 0 && left > 0) {
+                            card.placeWithLayer(0, 0) {
+                                alpha = if (effects) (left / fade).coerceAtMost(1f) else 1f
+                            }
+                        }
+                    }
+                }
+                Box(banner, contentAlignment = Alignment.Center) {
                     BannerCarousel(
                         vm, data.banners,
                         modifier = if (compact) Modifier.fillMaxWidth() else Modifier.widthIn(max = 795.dp).fillMaxWidth(),
