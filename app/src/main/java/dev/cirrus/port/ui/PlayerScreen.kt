@@ -52,8 +52,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,6 +104,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -194,7 +195,6 @@ fun PlayerScreen(vm: CirrusViewModel) {
                 coverUrl = track?.cover.orEmpty(),
                 playing = vm.playback.isPlaying,
                 dynamicBackground = dynamicBackground,
-                frameRate = vm.backgroundFrameRate,
                 onColorsChanged = { vm.updatePlayerAmbient(it) },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -252,7 +252,6 @@ private fun PlayerBackdrop(
     coverUrl: String,
     playing: Boolean,
     dynamicBackground: Boolean,
-    frameRate: Int,
     modifier: Modifier = Modifier,
     onLightnessChanged: (Float) -> Unit = {},
     onColorsChanged: (List<Color>) -> Unit = {},
@@ -263,13 +262,12 @@ private fun PlayerBackdrop(
         modifier = modifier,
         label = "playerBackdrop",
     ) { enabled ->
-        Box(Modifier.fillMaxSize().background(Color(0xFF101114))) {
+        Box(Modifier.fillMaxSize()) {
             if (enabled) {
                 var scrim by remember { mutableFloatStateOf(.28f) }
                 IsolationBackground(
                     coverUrl = coverUrl,
                     playing = playing,
-                    frameRate = frameRate,
                     onLightnessChanged = onLightnessChanged,
                     onColorsChanged = { tones ->
                         scrim = playerScrimFloor(tones)
@@ -615,8 +613,12 @@ internal fun PlayerCore(
         }
         val duration = (playback.durationMs.takeIf { it > 0 } ?: track.durationMs).coerceAtLeast(0)
         var preview by remember(track.id, duration) { mutableStateOf<Long?>(null) }
+        val elapsedSeconds by remember(track.id, duration) {
+            derivedStateOf { (preview ?: playback.positionMs) / 1000L }
+        }
+        val totalTime = remember(duration) { mediaTime(duration) }
         PlayerTimeline(vm, track, onPreview = { preview = it }, compact = densityLevel == 2) {
-            PlaybackTimes(mediaTime(preview ?: playback.positionMs), mediaTime(duration), streamLabel)
+            PlaybackTimes(mediaTime(elapsedSeconds * 1000L), totalTime, streamLabel)
         }
         PlayerTransport(vm, densityLevel, spacing.transport)
         Box(
@@ -772,17 +774,6 @@ internal fun PlayerTimeline(
     var pressing by remember(track.id, length) { mutableStateOf(false) }
     var dragging by remember(track.id, length) { mutableStateOf(false) }
     var dragRatio by remember(track.id) { mutableFloatStateOf(0f) }
-    val targetRatio = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    // Direct manipulation owns the fill during a drag. Recreate the idle
-    // spring at the committed position so release never flashes the old time.
-    val shownRatio = if (heldPosition != null) (heldPosition.toFloat() / duration).coerceIn(0f, 1f)
-    else if (dragging) dragRatio else key(track.id, length) {
-        animateFloatAsState(
-            targetValue = targetRatio,
-            animationSpec = spring(dampingRatio = 0.85f, stiffness = 700f),
-            label = "timelineRatio",
-        ).value
-    }
     val expansion by animateFloatAsState(
         targetValue = if (dragging || pressing || hovered || (focused && keyboard.keyboardActive)) 1f else 0f,
         // GlidySlider.cs BuildSpringVector3Animation + CompositionAnimationExtensions defaults
@@ -796,9 +787,12 @@ internal fun PlayerTimeline(
     // Keep the hit target mounted during a drag even if the pointer temporarily leaves the bar.
     val input = if (interactive || dragging) {
         val seekPosition = heldPosition ?: if (dragging) (dragRatio * duration).toLong() else playback.positionMs
+        val readoutText = remember(seekPosition / 1000L, length) {
+            "${mediaTime(seekPosition)} / ${mediaTime(length)}"
+        }
         Modifier
             .fluentRangeInput(
-                "播放进度", "${mediaTime(seekPosition)} / ${mediaTime(length)}",
+                "播放进度", readoutText,
                 seekPosition.toFloat(), 0f..length.toFloat(), 5000f, 30_000f,
                 enabled = length > 0L, dark = mini == null || LocalCirrusColors.current.isDark,
                 interaction = interaction,
@@ -871,6 +865,13 @@ internal fun PlayerTimeline(
                 .then(input),
         ) {
             Canvas(Modifier.fillMaxSize()) {
+                // A normal media tick moves the rail by about a pixel. Restarting
+                // a spring for every tick schedules extra frames, even in the dock.
+                val shownRatio = when {
+                    heldPosition != null -> heldPosition.toFloat() / duration
+                    dragging -> dragRatio
+                    else -> playback.positionMs.toFloat() / duration
+                }.coerceIn(0f, 1f)
                 val e = expansion.coerceIn(0f, 1f)
                 val h = minOf(16.dp.toPx(), size.height)
                 val fullWidth = size.width
@@ -1111,7 +1112,7 @@ internal fun PlayerLyricsPane(
                 baseFontSize = vm.lyricsFontSize,
                 mode = mode,
                 position = vm.playback.positionMs,
-                isPlaying = vm.playback.isPlaying,
+                isPlaying = vm.playback.isPlaying && LocalWindowInfo.current.isWindowFocused,
                 onSeek = { vm.playback.seekTo(it) },
                 wordHighlighting = vm.wordHighlighting && !vm.batterySaver,
                 style = vm.lyricStyle,

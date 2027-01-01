@@ -116,7 +116,9 @@ private class SungHalo(layout: TextLayoutResult, private val em: Float) {
     private val h = layout.size.height + 2 * padding
     // A slightly wider horizontal blur comes from the mask aspect ratio.
     // No translated duplicates of the letters are needed.
-    private val scaleY = minOf(.625f, 1280f / w, 400f / h)
+    // Bound the soft mask on dense screens. At 36 samples per em even the
+    // narrow blur has a radius of 3.4 samples. Ink stays at native resolution.
+    private val scaleY = minOf(.625f, 36f / em, 1024f / w, 320f / h)
     private val scaleX = scaleY * .8f
     private val width = ceil(w * scaleX).toInt()
     private val height = ceil(h * scaleY).toInt()

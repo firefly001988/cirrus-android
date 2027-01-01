@@ -409,7 +409,7 @@ internal fun BannerCarousel(vm: CirrusViewModel, banners: List<BannerItem>, modi
         else pagerState.scrollToPage(index)
     }
     val turn by rememberUpdatedState<(Int) -> Unit> { direction -> scope.launch { move(direction) } }
-    val autoRotate = effects && multiple && LocalWindowInfo.current.isWindowFocused &&
+    val autoRotate = effects && multiple && LocalPageVisible.current && LocalWindowInfo.current.isWindowFocused &&
         !hovered && !keyboardFocus && !pressed
     LaunchedEffect(banners, autoRotate) {
         if (!autoRotate) return@LaunchedEffect

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import dev.cirrus.port.MainActivity
 import dev.cirrus.port.captureDeviceFrame
+import dev.cirrus.port.data.LyricFragment
 import dev.cirrus.port.data.LyricLine
 import dev.cirrus.port.data.LyricMode
 import dev.cirrus.port.data.parseAmllTtml
@@ -28,12 +29,16 @@ import org.junit.Test
 class LyricReadingTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private var position by mutableLongStateOf(0L)
+    private var playing by mutableStateOf(false)
     private var font by mutableIntStateOf(24)
     private var mode by mutableStateOf(LyricMode.Original)
     private val sought = mutableListOf<Long>()
     private val viewport get() = ui.onNodeWithTag("lyric-viewport")
     private fun line(index: Int) = ui.onNodeWithContentDescription("第 ${index} 行")
-    private fun render(rows: List<LyricLine>, effects: Boolean = true, contrast: Boolean = false) {
+    private fun render(
+        rows: List<LyricLine>, effects: Boolean = true, contrast: Boolean = false,
+        frames: MonotonicFrameClock? = null,
+    ) {
         ui.runOnUiThread {
             with(ui.activity.window) {
                 val bars = WindowCompat.getInsetsController(this, decorView)
@@ -41,11 +46,15 @@ class LyricReadingTest {
                 bars.isAppearanceLightNavigationBars = false
             }
             ui.activity.setContent {
-                CompositionLocalProvider(LocalAdvancedEffects provides effects, LocalHighTextContrast provides contrast) {
+                CompositionLocalProvider(
+                    LocalAdvancedEffects provides effects,
+                    LocalHighTextContrast provides contrast,
+                    LocalPlaybackFrames provides frames,
+                ) {
                     CirrusTheme(darkTheme = true) {
                         Box(Modifier.fillMaxSize().background(Color(0xFF202532)).windowInsetsPadding(WindowInsets.safeDrawing)) {
                             GlidyLyrics(
-                                rows, font, mode, position, false, { sought += it },
+                                rows, font, mode, position, playing, { sought += it },
                                 Modifier.align(Alignment.Center).size(420.dp, 360.dp).testTag("lyric-viewport"),
                             )
                         }
@@ -128,6 +137,42 @@ class LyricReadingTest {
         ui.waitForIdle()
         line(0).assertIsDisplayed()
         assertTrue(sought.isEmpty())
+    }
+
+    @Test fun wordSweepRequestsFramesOnlyWhileSinging() {
+        val frames = BroadcastFrameClock()
+        val row = LyricLine(0, "A", durationMs = 9000, fragments = listOf(LyricFragment(0, 1000, "A")))
+        position = 500
+        playing = true
+        render(listOf(row), frames = frames)
+        ui.runOnIdle {
+            assertTrue(frames.hasAwaiters)
+            playing = false
+        }
+        ui.runOnIdle {
+            assertFalse(frames.hasAwaiters)
+            position = 3000
+            playing = true
+        }
+        ui.runOnIdle { assertFalse("idle tail requested a frame", frames.hasAwaiters) }
+    }
+
+    @Test fun automaticGlideWaitsForTheSharedClockAndKeepsItsDuration() {
+        val frames = BroadcastFrameClock()
+        position = 5000
+        render(rows(true), frames = frames)
+        fun top(index: Int) = line(index).fetchSemanticsNode().boundsInRoot.top
+        val start = top(6)
+        val destination = top(5)
+        ui.runOnIdle { position = 6000 }
+        ui.mainClock.advanceTimeBy(1600)
+        line(6).assertIsSelected()
+        assertEquals(start, top(6), 1f)
+        ui.runOnIdle { frames.sendFrame(1_000_000_000L) }
+        ui.runOnIdle { frames.sendFrame(1_250_000_000L) }
+        assertTrue(top(6) in destination + 1f..start - 1f)
+        ui.runOnIdle { frames.sendFrame(2_600_000_000L) }
+        assertEquals(destination, top(6), 1f)
     }
 
     @Test fun glideKeepsBothVoicesAndUsesThePresentedCoordinatesForSeek() {

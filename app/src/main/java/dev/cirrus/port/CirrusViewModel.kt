@@ -34,7 +34,6 @@ import dev.cirrus.port.player.PlaybackManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,7 +44,10 @@ enum class AppTab(val label: String) {
 
 enum class ThemeMode { System, Light, Dark }
 
-internal val backgroundFrameRates = listOf(0, 24, 30, 60, 90, 120)
+internal const val DEFAULT_PLAYBACK_FRAME_RATE = 30
+internal val playbackFrameRates = listOf(0, 24, 30, 60, 90, 120)
+// Reuse the original key so an explicit "follow screen" (0) also survives upgrades.
+private const val PLAYBACK_RATE_KEY = "background_frame_rate"
 
 /** Mirrors upstream `PlaybackControlViewMode`: Cover = single column, Lyrics / Queue = two columns. */
 enum class PlayerViewMode { Cover, Lyrics, Queue }
@@ -229,8 +231,9 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var wordHighlighting by mutableStateOf(prefs.getBoolean("bxb_lyrics", true))
         private set
-    var backgroundFrameRate by mutableIntStateOf(
-        prefs.getInt("background_frame_rate", 0).takeIf { it in backgroundFrameRates } ?: 0,
+    var playbackFrameRate by mutableIntStateOf(
+        prefs.getInt(PLAYBACK_RATE_KEY, DEFAULT_PLAYBACK_FRAME_RATE)
+            .takeIf { it in playbackFrameRates } ?: DEFAULT_PLAYBACK_FRAME_RATE,
     )
         private set
     var dynamicBackground by mutableStateOf(prefs.getBoolean("dynamic_background", true))
@@ -290,12 +293,6 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         playback.onMessage = { showToast(it) }
         viewModelScope.launch { audio.restarts.collect { showToast("音频输出中断，正在从原位置恢复播放") } }
         playback.onTrackChanged = { loadLyrics(it) }
-        viewModelScope.launch {
-            while (isActive) {
-                playback.tick()
-                delay(250)
-            }
-        }
         viewModelScope.launch {
             // Cirrus opens the signed-in user's detail page on startup; signed-out users land on Discover.
             refreshAccount(openProfile = true, initial = true)
@@ -665,10 +662,10 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("bxb_lyrics", value).apply()
     }
 
-    fun updateBackgroundFrameRate(value: Int) {
-        if (value !in backgroundFrameRates || value == backgroundFrameRate) return
-        backgroundFrameRate = value
-        prefs.edit().putInt("background_frame_rate", value).apply()
+    fun updatePlaybackFrameRate(value: Int) {
+        if (value !in playbackFrameRates || value == playbackFrameRate) return
+        playbackFrameRate = value
+        prefs.edit().putInt(PLAYBACK_RATE_KEY, value).apply()
     }
 
     fun updateDynamicBackground(value: Boolean) {

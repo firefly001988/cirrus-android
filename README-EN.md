@@ -25,6 +25,8 @@ Built with Kotlin, Jetpack Compose and Media3, the app brings the Windows client
 
 Tap the artwork in the mini player or swipe up to expand it. Use the three buttons at the bottom to switch between artwork, lyrics and the queue. Tap the artwork or swipe down to return.
 
+Under **Settings → Appearance → Performance and experience**, set the frame rate limit for the animated background and lyrics. The default is 30 fps. The limit still applies to lyrics when the background is static. Scrubbing, page transitions and audio playback speed are unaffected.
+
 </details>
 
 ## Download & Install

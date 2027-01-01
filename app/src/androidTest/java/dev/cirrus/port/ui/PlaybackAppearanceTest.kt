@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Animatable
 import android.os.Build
 import android.os.SystemClock
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import java.util.concurrent.atomic.AtomicReferenceArray
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -28,6 +30,7 @@ import dev.cirrus.port.Route
 import dev.cirrus.port.captureDeviceFrame
 import dev.cirrus.port.data.*
 import java.io.File
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -133,15 +136,15 @@ class PlaybackAppearanceTest {
         }
     }
 
-    @Test fun backgroundRateCanBeSelectedAndIsDisabledWithDynamicBackground() {
+    @Test fun playbackRateAlsoAppliesToLyricsAndSurvivesBatterySaver() {
         val model = ui.runOnIdle { vm }
-        val oldRate = model.backgroundFrameRate
+        val oldRate = model.playbackFrameRate
         val oldDynamic = model.dynamicBackground
         val oldWordSetting = model.wordHighlighting
         val oldSaver = model.batterySaver
         try {
             ui.runOnIdle {
-                model.updateBackgroundFrameRate(0)
+                model.updatePlaybackFrameRate(30)
                 model.updateDynamicBackground(true)
                 model.updateBatterySaver(false)
                 model.push(Route.Settings)
@@ -154,7 +157,7 @@ class PlaybackAppearanceTest {
                 assertEquals(!oldWordSetting, model.prefs.getBoolean("bxb_lyrics", oldWordSetting))
                 model.updateWordHighlighting(oldWordSetting)
             }
-            val trigger = ui.onNodeWithText("跟随屏幕（默认）")
+            val trigger = ui.onNodeWithText("30 帧/秒（默认）")
             trigger.performScrollTo().assertIsDisplayed()
             frame("rate-default")
             trigger.performClick()
@@ -164,20 +167,25 @@ class PlaybackAppearanceTest {
             assertEquals(60, model.prefs.getInt("background_frame_rate", -1))
             frame("rate-selected")
             ui.runOnIdle { model.updateDynamicBackground(false) }
+            ui.onNodeWithText("60 帧/秒").assertIsEnabled()
+            ui.runOnIdle { model.updateBatterySaver(true) }
             ui.onNodeWithText("60 帧/秒").assertIsNotEnabled()
             frame("rate-disabled")
             ui.runOnIdle {
+                model.updateBatterySaver(false)
                 model.updateDynamicBackground(true)
-                model.updateBackgroundFrameRate(1234)
-                assertEquals(60, model.backgroundFrameRate)
+                model.updatePlaybackFrameRate(1234)
+                assertEquals(60, model.playbackFrameRate)
             }
-            ui.onNodeWithText("60 帧/秒").assertIsEnabled()
+            ui.onNodeWithText("60 帧/秒").assertIsEnabled().performClick()
+            ui.onNodeWithText("跟随屏幕").performClick()
+            ui.runOnIdle { assertEquals(0, model.prefs.getInt("background_frame_rate", -1)) }
         } finally {
             ui.runOnUiThread {
                 model.updateBatterySaver(oldSaver)
                 model.updateWordHighlighting(oldWordSetting)
                 model.updateDynamicBackground(oldDynamic)
-                model.updateBackgroundFrameRate(oldRate)
+                model.updatePlaybackFrameRate(oldRate)
             }
         }
     }
@@ -299,16 +307,103 @@ class PlaybackAppearanceTest {
         frame("line-only", 320)
     }
 
-    @Test fun movingFieldDrawsUsingTheAvailableRenderer() {
-        val hardware = ui.activity.window.decorView.isHardwareAccelerated
+    @Test fun adaptiveRefreshHintIsScopedToTheFullyOpenPlayer() {
+        if (Build.VERSION.SDK_INT < 35) return
+        val drawer = PlayerTransition()
+        var rate by mutableIntStateOf(24)
+        var playing by mutableStateOf(true)
+        lateinit var host: View
+        ui.runOnIdle {
+            ui.activity.setContent {
+                host = LocalView.current
+                CompositionLocalProvider(LocalPlayerTransition provides drawer) {
+                    if (playing) PlaybackRefreshHint(rate)
+                }
+            }
+        }
+        val original = ui.runOnIdle { host.requestedFrameRate }
+        fun openTo(progress: Float) = ui.runOnIdle { runBlocking { drawer.progress.snapTo(progress) } }
+        fun checkRate(value: Float) = ui.runOnIdle { assertEquals(value, host.requestedFrameRate, 0f) }
+        openTo(.6f)
+        checkRate(original)
+        openTo(1f)
+        checkRate(24f)
+        ui.runOnIdle { rate = 30 }
+        checkRate(30f)
+        ui.runOnIdle { playing = false }
+        checkRate(original)
+        ui.runOnIdle { playing = true }
+        checkRate(30f)
+        openTo(.9f)
+        checkRate(original)
+        ui.runOnIdle { rate = 0 }
+        openTo(1f)
+        checkRate(original)
+    }
+
+    @Test fun playbackClientsShareFrameTimesAndCanJoinOrStopWithoutChangingTheCap() {
+        val samples = List(3) { mutableListOf<Long>() }
+        var limit by mutableIntStateOf(24)
+        var clients by mutableIntStateOf(1)
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.runOnIdle {
+                ui.activity.setContent {
+                    val frames = rememberPlaybackFrames(limit)
+                    repeat(clients) { index ->
+                        LaunchedEffect(frames) {
+                            while (isActive) withPlaybackFrame(frames) { samples[index].add(it) }
+                        }
+                    }
+                }
+            }
+            fun collect(count: Int, rate: Int, expected: Int) {
+                ui.runOnUiThread {
+                    clients = count
+                    limit = rate
+                }
+                ui.mainClock.advanceTimeBy(128)
+                ui.runOnUiThread { samples.forEach { it.clear() } }
+                ui.mainClock.advanceTimeBy(2000)
+                ui.runOnUiThread {
+                    samples.forEachIndexed { index, times ->
+                        if (index >= count) assertTrue(times.isEmpty()) else {
+                            assertTrue("limit $rate, got ${times.size}", times.size in expected - 1..expected + 1)
+                            assertEquals(samples.first(), times)
+                        }
+                    }
+                }
+            }
+            collect(1, 24, 48)
+            collect(3, 24, 48)
+            collect(3, 30, 60)
+            collect(0, 30, 0)
+            collect(2, 0, 125) // Compose test clock advances by 16 ms.
+        } finally {
+            ui.runOnUiThread { clients = 0 }
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun movingFieldDrawsUsingTheAvailableRenderer() = verifyMotion(forceSoftware = false)
+
+    @Test fun softwareFieldAlsoMovesAndFreezesOnTheLastPublishedFrame() = verifyMotion(forceSoftware = true)
+
+    private fun verifyMotion(forceSoftware: Boolean) {
+        val hardware = !forceSoftware && ui.activity.window.decorView.isHardwareAccelerated
         if (Build.VERSION.SDK_INT >= 33 && hardware) assertNotNull("AGSL compile failed", isolationShader(true))
         assertNull(isolationShader(false))
         var playing by mutableStateOf(true)
         ui.mainClock.autoAdvance = false
         try {
             ui.runOnIdle {
+                // An unattached view selects the old Android software path on
+                // a modern test device while keeping the real Compose window.
+                val view = if (forceSoftware) View(ui.activity) else ui.activity.window.decorView
                 ui.activity.setContent {
-                    CirrusTheme { IsolationBackground("", playing = playing, frameRate = 60) }
+                    CompositionLocalProvider(LocalView provides view) {
+                        CirrusTheme { IsolationBackground("", playing = playing, frameRate = 60) }
+                    }
                 }
             }
             val software = Build.VERSION.SDK_INT < 33 || !hardware
@@ -328,13 +423,14 @@ class PlaybackAppearanceTest {
                     changed
                 }
             }
-            frame("wave-a", 480)
+            val prefix = if (forceSoftware) "software-wave" else "wave"
+            frame("$prefix-a", 480)
             if (software) nextFrame(ui.onRoot().captureToImage().toPixelMap())
             val from = ui.onRoot().captureToImage().toPixelMap()
-            frame("wave-b", 960)
+            frame("$prefix-b", 960)
             nextFrame(from)
             ui.runOnIdle { playing = false }
-            frame("wave-paused", 384)
+            frame("$prefix-paused", 384)
             val paused = ui.onRoot().captureToImage().toPixelMap()
             ui.mainClock.advanceTimeBy(880)
             ui.waitForIdle()

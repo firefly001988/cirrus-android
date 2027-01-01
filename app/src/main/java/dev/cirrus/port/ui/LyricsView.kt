@@ -1,12 +1,13 @@
 package dev.cirrus.port.ui
 
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,7 +47,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -105,8 +105,10 @@ import dev.cirrus.port.R
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /**
  * Port of the Windows player's GlidyScroller + LyricLineControl (`Views/PlaybackControlView.xaml`,
@@ -161,6 +163,21 @@ private const val RESUME_FOLLOWING_MS = 2000L
 internal val ACTIVE_SPRING: AnimationSpec<Float> = spring(dampingRatio = 0.8f, stiffness = 110f)
 internal val CLARITY_SPRING: AnimationSpec<Float> = spring(dampingRatio = 0.8f, stiffness = 630f)
 
+/** Keep the original springs and their durations, sampling them alongside
+ * the word sweep instead of running separate full-rate Compose animations. */
+@Composable
+private fun lyricSpring(target: Float, spec: AnimationSpec<Float>, label: String): State<Float> {
+    if (!LocalAdvancedEffects.current) return rememberUpdatedState(target)
+    val frames = LocalPlaybackFrames.current
+    val value = remember { Animatable(target, Float.VectorConverter, label = label) }
+    LaunchedEffect(target, frames) {
+        if (value.value != target) withContext(frames ?: EmptyCoroutineContext) {
+            value.animateTo(target, spec)
+        }
+    }
+    return value.asState()
+}
+
 @Composable
 fun GlidyLyrics(
     lines: List<LyricLine>,
@@ -183,26 +200,37 @@ fun GlidyLyrics(
 
     val clock = remember(lines) { LyricClock(lines) }
     val effects = LocalAdvancedEffects.current
+    val frames = LocalPlaybackFrames.current
     val contrast = LocalHighTextContrast.current
     val family = MaterialTheme.typography.bodyLarge.fontFamily
     val smoothPosition = remember(clock) { mutableLongStateOf(position) }
     // Re-anchor on seek, pause, resume and each player tick. A paused lyric
     // must not keep polling or drift by the time spent paused.
     val frameSync = wordHighlighting && remember(clock) { lines.any { it.fragments.isNotEmpty() } }
-    LaunchedEffect(clock, position, isPlaying, effects, frameSync) {
+    LaunchedEffect(clock, position, isPlaying, effects, frameSync, frames) {
         val tickAt = SystemClock.uptimeMillis()
-        // A slightly late service tick should not lower a syllable we just lifted.
+        // The frame that sampled the controller also advanced the words. Fold
+        // small clock corrections into the next frame, without drawing twice
+        // or lowering a syllable that has just lifted. Seeks still snap now.
         val previous = smoothPosition.longValue
-        val floor = if (isPlaying && effects && frameSync && previous - position in 1L..80L) previous else position
-        smoothPosition.longValue = floor
+        val tracking = isPlaying && effects && frameSync && previous - position in -80L..80L
+        val floor = if (tracking) maxOf(position, previous) else position
+        if (!tracking && (position < previous || position >= clock.nextUpdate(previous, frameSync))) {
+            smoothPosition.longValue = position
+        }
         if (clock.timed && isPlaying && effects) {
             while (isActive) {
-                if (frameSync) withFrameNanos { } else delay(33L)
                 // The controller normally publishes progress every 250 ms. Do
                 // not keep singing indefinitely when the audio clock stalls.
-                val elapsed = SystemClock.uptimeMillis() - tickAt
-                smoothPosition.longValue = maxOf(floor, position + elapsed.coerceAtMost(330L))
-                if (elapsed >= 330L) break
+                val next = clock.nextUpdate(smoothPosition.longValue, frameSync)
+                if (next > position + 330L) break
+                delay(next - position - (SystemClock.uptimeMillis() - tickAt))
+                val done = withPlaybackFrame(frames) {
+                    val elapsed = SystemClock.uptimeMillis() - tickAt
+                    smoothPosition.longValue = maxOf(floor, position + elapsed.coerceAtMost(330L))
+                    elapsed >= 330L
+                }
+                if (done) break
             }
         }
     }
@@ -267,7 +295,9 @@ fun GlidyLyrics(
         var firstUntimed by remember(clock) { mutableIntStateOf(0) }
         val book = remember(clock, mode, contentW, mainStyle, transStyle, measurer, layoutDirection, viewportH, tail) {
             val first = if (clock.timed) {
-                val match = clock.match(position)
+                // Keep the controller's 250 ms tick out of the layout content.
+                // Rebuilding after a resize starts at the current visual line.
+                val match = clock.match(smoothPosition.longValue)
                 (if (match.first < 0) match.next else match.first).coerceIn(lines.indices)
             } else firstUntimed
             LyricLayout(
@@ -313,18 +343,28 @@ fun GlidyLyrics(
                 browsing = false
             }
         }
-        LaunchedEffect(scroll, browsing, focus.anchor, effects) {
+        LaunchedEffect(scroll, browsing, effects) {
             if (!effects) scroll.jumpTo(scroll.target)
             if (clock.timed && !browsing) {
-                book.ensure(book.around(focus.anchor), scroll)
-                scroll.moveTo(offsetFor(focus.anchor), focus.anchor, effects)
+                snapshotFlow { focus.anchor }.collect { anchor ->
+                    book.ensure(book.around(anchor), scroll)
+                    scroll.moveTo(offsetFor(anchor), anchor, effects)
+                }
             }
         }
         val plan = scroll.glide
-        LaunchedEffect(scroll, plan) { if (plan != null) scroll.play(plan) }
+        LaunchedEffect(scroll, plan, frames) {
+            if (plan != null) {
+                // Manual scrolling follows input at the display's cadence.
+                if (browsing || frames == null) scroll.play(plan)
+                else withContext(frames) { scroll.play(plan) }
+            }
+        }
         val visible by remember(scroll) { derivedStateOf { scroll.visibleRows() } }
-        LaunchedEffect(scroll, visible) {
-            book.ensure((visible.first - 3)..(visible.last + 3), scroll)
+        LaunchedEffect(scroll) {
+            snapshotFlow { visible }.collect { range ->
+                book.ensure((range.first - 3)..(range.last + 3), scroll)
+            }
         }
         fun preview(target: Float): Boolean {
             if (!target.isFinite()) return false
@@ -427,13 +467,8 @@ fun GlidyLyrics(
                     viewportHeight = viewportH,
                 )
                 val active = focus.contains(index)
-                val clarityAnim = animateFloatAsState(
-                    clarity, if (effects) CLARITY_SPRING else snap(), label = "lyricClarity",
-                )
-                val scale = animateFloatAsState(
-                    if (active) GLIDY_SCALE else 1f,
-                    if (effects) ACTIVE_SPRING else snap(), label = "lyricScale",
-                )
+                val clarityAnim = lyricSpring(clarity, CLARITY_SPRING, "lyricClarity")
+                val scale = lyricSpring(if (active) GLIDY_SCALE else 1f, ACTIVE_SPRING, "lyricScale")
                 LyricDrawing(
                     index, layout, transLayout, fragments, fragBounds, motion,
                     motion != null && started, active, clarityAnim, scale,
@@ -628,7 +663,6 @@ private fun LyricLineItem(
     yProvider: () -> Float,
     onClick: (() -> Unit)?,
 ) {
-    val effects = LocalAdvancedEffects.current
     val contrast = LocalHighTextContrast.current
     val layout = row.layout
     val transLayout = row.secondary
@@ -646,7 +680,7 @@ private fun LyricLineItem(
     // same `.animation(.spring(duration: 0.6, bounce: 0.1), value: isActive)`, so the line grows
     // and brightens over roughly the same second as the glide instead of snapping.
     val targetAlpha = if (active && fragBounds == null && motion == null) 1f else primary
-    val textAlpha by animateFloatAsState(targetAlpha, if (effects) ACTIVE_SPRING else snap(), label = "lyricTextAlpha")
+    val textAlpha by lyricSpring(targetAlpha, ACTIVE_SPRING, "lyricTextAlpha")
     val clarityAnim by row.clarity
     val scale by row.scale
     val action = if (onClick == null) Modifier else Modifier

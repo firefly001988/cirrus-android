@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
-import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -21,15 +19,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import coil.request.ImageRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -37,17 +42,25 @@ import kotlin.math.roundToInt
 
 private data class PaletteLoad(val source: String, val colors: List<OklabColor>)
 
-/** Schedule against the display clock. Accumulating the next deadline avoids
- * turning a 60 fps limit on a 90 Hz display into a 45 fps fixed skip pattern. */
-internal class BackgroundFrameClock(rate: Int) {
-    private val period = if (rate > 0) 1_000_000_000L / rate else 0L
-    private var next = 0L
+/** The wave is a smooth field in normalized coordinates. Bound the work per
+ * frame on large screens and keep the same level of detail across rate changes. */
+internal fun isolationFieldSize(width: Int, height: Int, software: Boolean): IntSize {
+    val edge = if (software) 128 else 384
+    val factor = edge.toFloat() / maxOf(width, height, edge)
+    return IntSize((width * factor).roundToInt().coerceAtLeast(1), (height * factor).roundToInt().coerceAtLeast(1))
+}
 
-    fun due(now: Long): Boolean {
-        if (period == 0L) return true
-        if (now + period / 20 < next) return false
-        next = if (next == 0L || now - next >= period) now + period else next + period
-        return true
+/** Rasterize into one small, reusable layer before scaling it. Scaling the
+ * shader directly would still shade every screen pixel. */
+private fun Modifier.waveLayer(field: IntSize) = layout { measurable, constraints ->
+    val wave = measurable.measure(Constraints.fixed(field.width, field.height))
+    layout(constraints.maxWidth, constraints.maxHeight) {
+        wave.placeWithLayer(0, 0) {
+            compositingStrategy = CompositingStrategy.Offscreen
+            transformOrigin = TransformOrigin(0f, 0f)
+            scaleX = constraints.maxWidth.toFloat() / field.width
+            scaleY = constraints.maxHeight.toFloat() / field.height
+        }
     }
 }
 
@@ -63,11 +76,12 @@ fun IsolationBackground(
     onColorsChanged: (List<Color>) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val flowing = playing && LocalAdvancedEffects.current
+    val flowing = playing && LocalAdvancedEffects.current && LocalWindowInfo.current.isWindowFocused
     val player = LocalPlayerTransition.current
     val renderState = remember { AmbientRenderState() }
     val hardware = LocalView.current.isHardwareAccelerated
     val shader = remember(hardware) { isolationShader(hardware) }
+    val frames = LocalPlaybackFrames.current ?: rememberPlaybackFrames(frameRate)
     var renderColors by remember { mutableStateOf(renderState.snapshot()) }
     var renderTime by remember { mutableFloatStateOf(0f) }
     val shared = LocalPlayerCover.current?.takeIf { it.url == coverUrl }
@@ -86,20 +100,24 @@ fun IsolationBackground(
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val aspect = if (maxWidth.value > 0f) maxHeight.value / maxWidth.value else 2f
-        val fallbackWidth = if (frameRate == 0 || frameRate >= 60) 64 else 84
-        val fallbackHeight = (fallbackWidth * aspect).roundToInt().coerceIn(64, 240)
-        val software = remember(shader, fallbackWidth, fallbackHeight) {
-            if (shader == null) SoftwareWave(fallbackWidth, fallbackHeight) else null
+        val field = isolationFieldSize(constraints.maxWidth, constraints.maxHeight, shader == null)
+        val software = remember(shader, field) {
+            if (shader == null) SoftwareWave(field.width, field.height) else null
         }
-        LaunchedEffect(paletteLoad, software, flowing, frameRate) {
-            val clock = BackgroundFrameClock(frameRate)
+        LaunchedEffect(paletteLoad, software, flowing, frames) {
             var lastNs = -1L
             var first = true
             var lastLightness = -1f
-            while (isActive) {
-                val now = withFrameNanos { it }
-                if (!clock.due(now)) continue
+            var seconds = renderState.flowTime
+            // CPU work can finish between display frames. Publish the back
+            // buffer and its time together on the next playback frame.
+            var ready: ImageBitmap? = null
+            fun publishSoftwareFrame() {
+                frame = ready
+                renderState.flowTime = seconds
+            }
+            fun advance(now: Long): Boolean {
+                if (ready != null) publishSoftwareFrame()
                 if (first) paletteLoad?.let {
                     val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
                     val visible = player == null || if (player.connected) player.tint(screen) > 0f
@@ -107,7 +125,7 @@ fun IsolationBackground(
                     renderState.applyTarget(it.colors, it.source, now, visible)
                 }
                 val changing = renderState.stepColors(now)
-                val seconds = if (flowing && lastNs >= 0L) {
+                seconds = if (flowing && lastNs >= 0L) {
                     renderState.flowTime + ((now - lastNs) / 1_000_000_000f).coerceIn(0f, .1f)
                 } else renderState.flowTime
                 lastNs = now
@@ -124,22 +142,31 @@ fun IsolationBackground(
                     colorsCallback.value(acrylicField)
                 }
                 first = false
+                if (software == null) {
+                    renderTime = seconds
+                    renderState.flowTime = seconds
+                }
+                return changing
+            }
+            while (isActive) {
+                val changing = withPlaybackFrame(frames, ::advance)
                 if (software != null) {
                     val palette = renderColors
                     val front = frame
-                    frame = withContext(Dispatchers.Default) { software.render(palette, seconds, front) }
-                } else renderTime = seconds
-                // A pause or a rate change can cancel a pending software frame.
-                // Commit its time only once the corresponding image is available.
-                renderState.flowTime = seconds
-                if (!changing && !flowing) break
+                    ready = withContext(Dispatchers.Default) { software.render(palette, seconds, front) }
+                }
+                if (!changing && !flowing) {
+                    if (ready != null) withPlaybackFrame(frames) { publishSoftwareFrame() }
+                    break
+                }
             }
         }
         ProvideAcrylicBackdrop(acrylicField) {
             val initial = remember(paletteLoad) {
                 Brush.linearGradient((paletteLoad?.colors ?: DefaultAmbientPalette).map { Color(oklabToArgb(it.l, it.a, it.b)) })
             }
-            Canvas(Modifier.fillMaxSize()) {
+            val surface = if (shader == null) Modifier.graphicsLayer() else Modifier.waveLayer(field)
+            Canvas(Modifier.fillMaxSize().then(surface)) {
                 val bitmap = frame
                 when {
                     shader != null -> shader.draw(this, renderColors, renderTime)

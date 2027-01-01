@@ -151,6 +151,28 @@ class ConnectedMotionTest {
         assertFalse(clock.due(10_001_000_000L))
     }
 
+    @Test fun powerSavingProgressWakesAtWholeSecondsAndNeverPollsFasterOnAStall() {
+        assertEquals(250L, progressDelayMs(3100, coarse = false))
+        assertEquals(1000L, progressDelayMs(3000, coarse = true))
+        assertEquals(850L, progressDelayMs(3150, coarse = true))
+        assertEquals(250L, progressDelayMs(3999, coarse = true))
+    }
+
+    @Test fun cappedClockSleepsPastUnusedRefreshesAndKeepsItsOriginalDeadline() {
+        val start = 1_000_000_000L
+        val clock = BackgroundFrameClock(24)
+        assertEquals(0L, clock.waitMillis(start))
+        assertTrue(clock.due(start))
+        // 120 Hz has four intervening refreshes before the first 24 fps frame.
+        assertTrue(clock.waitMillis(start) in 34L..40L)
+        assertFalse(clock.due(start + 33_333_333L))
+        assertEquals(0L, clock.waitMillis(start + 41_666_666L))
+        assertTrue(clock.due(start + 50_000_000L))
+        assertTrue(clock.waitMillis(start + 50_000_000L) in 28L..33L)
+        assertEquals(0L, clock.waitMillis(start + 99_000_000L))
+        assertEquals(0L, BackgroundFrameClock(0).waitMillis(start))
+    }
+
     @Test fun creditLinksAreBoundByIdEvenIfAllNamesMatch() {
         val label = creditLinks(
             listOf(ArtistRef(1, "C"), ArtistRef(0, "C"), ArtistRef(2, "C")),

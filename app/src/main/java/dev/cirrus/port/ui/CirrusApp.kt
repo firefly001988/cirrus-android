@@ -54,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +69,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -116,6 +118,9 @@ import dev.cirrus.port.R
 import dev.cirrus.port.Route
 import dev.cirrus.port.ThemeMode
 import kotlinx.coroutines.launch
+
+/** The page stays mounted so the user's scroll position survives the drawer. */
+internal val LocalPageVisible = compositionLocalOf { true }
 
 // Upstream Drawer.xaml.cs: open cubic-bezier(0.4,0,0.4,1), close (0.6,0,0.4,1),
 // see UpstreamMotion.kt.
@@ -170,10 +175,10 @@ fun CirrusApp(vm: CirrusViewModel, onSystemBars: (Boolean, Boolean) -> Unit = { 
                     val windowLayer = rememberBackdropLayer(vm.accountMenuOpen || vm.trackMenu != null)
                     // Record the shell without any part of the player. Its one
                     // acrylic surface samples the same page at every size.
-                    val samplingPage by remember(playerTransition) {
-                        derivedStateOf { !playerTransition.connected || playerTransition.progress.value < 1f }
+                    val pageVisible by remember(playerTransition) {
+                        derivedStateOf { playerTransition.progress.value < 1f }
                     }
-                    val pageUnderPlayer = rememberBackdropLayer(vm.currentTrack != null && samplingPage)
+                    val pageUnderPlayer = rememberBackdropLayer(vm.currentTrack != null && pageVisible)
                     CompositionLocalProvider(
                         LocalCompactLayout provides layout.isCompact,
                         LocalAdaptiveLayout provides layout,
@@ -185,16 +190,22 @@ fun CirrusApp(vm: CirrusViewModel, onSystemBars: (Boolean, Boolean) -> Unit = { 
                             val covered = vm.showPlayer || vm.trackMenu != null || vm.accountMenuOpen
                             val blocked = if (covered) Modifier.clearAndSetSemantics { }
                                 .focusProperties { canFocus = false } else Modifier
-                            Box(Modifier.fillMaxSize().then(blocked).recordBackdrop(pageUnderPlayer).windowInsetsPadding(insets)) {
-                                NavigationShell(
-                                    vm = vm,
-                                    inline = supportsInlinePane(availableWidth),
-                                    titleControls = titleControls,
-                                    endControls = endControls,
-                                    onCreatePlaylist = { creatingPlaylist = true },
-                                )
+                            Box(Modifier.fillMaxSize().then(blocked)
+                                .drawWithContent { if (pageVisible) drawContent() }
+                                .recordBackdrop(pageUnderPlayer).windowInsetsPadding(insets)) {
+                                CompositionLocalProvider(LocalPageVisible provides pageVisible) {
+                                    NavigationShell(
+                                        vm = vm,
+                                        inline = supportsInlinePane(availableWidth),
+                                        titleControls = titleControls,
+                                        endControls = endControls,
+                                        onCreatePlaylist = { creatingPlaylist = true },
+                                    )
+                                }
                             }
-                            PlayerDrawer(vm, windowWidthPx, windowHeightPx, pageUnderPlayer, onSystemBars)
+                            PlaybackFrames(vm) {
+                                PlayerDrawer(vm, windowWidthPx, windowHeightPx, pageUnderPlayer, onSystemBars)
+                            }
                         }
 
                         val ambient = if (vm.showPlayer && vm.trackMenu != null) {

@@ -165,27 +165,38 @@ private fun frac(value: Float): Float = value - floor(value)
 private fun hashComponent(x: Float, y: Float, p: Float, q: Float): Float =
     frac(sin(x * p + y * q) * 43758.5453f)
 
-private fun noise(x: Float, y: Float): Float {
-    val ix = floor(x)
-    val iy = floor(y)
-    val fx = x - ix
-    val fy = y - iy
-    val ux = fx * fx * (3f - 2f * fx)
-    val uy = fy * fy * (3f - 2f * fy)
+/** All pixels share the same time coordinate and tx * ty lies in [-.25, .25].
+ * The two noise cells therefore need only six gradients for an entire frame. */
+private class WaveNoise(x: Float) {
+    private val ix = floor(x)
+    private val fx = x - ix
+    private val ux = fx * fx * (3f - 2f * fx)
+    private val horizontal = FloatArray(6)
+    private val vertical = FloatArray(6)
 
-    fun dotCorner(cx: Float, cy: Float, dx: Float, dy: Float): Float {
-        val hx = hashComponent(cx, cy, 2127.1f, 81.17f)
-        val hy = hashComponent(cx, cy, 1269.5f, 283.37f)
-        return (-1f + 2f * hx) * dx + (-1f + 2f * hy) * dy
+    init {
+        for (i in 0..5) {
+            val column = i % 2
+            val row = (i / 2 - 1).toFloat()
+            val hx = hashComponent(ix + column, row, 2127.1f, 81.17f)
+            val hy = hashComponent(ix + column, row, 1269.5f, 283.37f)
+            horizontal[i] = (-1f + 2f * hx) * (fx - column)
+            vertical[i] = -1f + 2f * hy
+        }
     }
 
-    val n00 = dotCorner(ix, iy, fx, fy)
-    val n10 = dotCorner(ix + 1f, iy, fx - 1f, fy)
-    val n01 = dotCorner(ix, iy + 1f, fx, fy - 1f)
-    val n11 = dotCorner(ix + 1f, iy + 1f, fx - 1f, fy - 1f)
-    val nx0 = n00 + (n10 - n00) * ux
-    val nx1 = n01 + (n11 - n01) * ux
-    return 0.5f + 0.5f * (nx0 + (nx1 - nx0) * uy)
+    private fun row(index: Int, dy: Float): Float {
+        val left = horizontal[index] + vertical[index] * dy
+        val right = horizontal[index + 1] + vertical[index + 1] * dy
+        return mix(left, right, ux)
+    }
+
+    fun sample(y: Float): Float {
+        val first = if (y < 0f) 0 else 2
+        val fy = if (y < 0f) y + 1f else y
+        val uy = fy * fy * (3f - 2f * fy)
+        return 0.5f + 0.5f * mix(row(first, fy), row(first + 2, fy - 1f), uy)
+    }
 }
 
 private fun hermite(edge0: Float, edge1: Float, x: Float): Float {
@@ -248,13 +259,14 @@ internal fun renderIsolationFrame(
     val c2 = colors[2]
     val c3 = colors[3]
     val speed = time * 0.75f
+    val noise = WaveNoise(time * 0.1f)
     for (y in 0 until height) {
         val v = (y + 0.5f) / height
         for (x in 0 until width) {
             val u = (x + 0.5f) / width
             var tx = u - 0.5f
             var ty = v - 0.5f
-            val degree = noise(time * 0.1f, tx * ty)
+            val degree = noise.sample(tx * ty)
             val angle = ((degree - 0.5f) * 720f + 180f) * DegToRad
             val ca = cos(angle)
             val sa = sin(angle)

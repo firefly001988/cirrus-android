@@ -168,6 +168,15 @@ class PlaybackRestorationTest {
                 ui.onNodeWithContentDescription("打开播放页").assertIsDisplayed()
                 ui.onNodeWithText("Sky", useUnmergedTree = true).assertIsDisplayed()
                 screen.moveToState(Lifecycle.State.CREATED)
+                // Audio must keep advancing, but the stopped screen must not
+                // keep its 250 ms UI polling job alive.
+                val frozen = ui.runOnUiThread { playback.positionMs }
+                val backgroundStart = ui.runOnUiThread { remote.currentPosition }
+                ui.waitUntil(5_000) { ui.runOnUiThread { remote.currentPosition >= backgroundStart + 800 } }
+                ui.runOnUiThread { assertEquals(frozen, playback.positionMs) }
+                screen.moveToState(Lifecycle.State.RESUMED)
+                ui.waitUntil(5_000) { playback.positionMs >= backgroundStart + 800 }
+                screen.moveToState(Lifecycle.State.CREATED)
                 ui.runOnUiThread {
                     remote.pause()
                     remote.seekTo(0, 23_000)

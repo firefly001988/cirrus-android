@@ -75,9 +75,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cirrus.port.CirrusViewModel
+import dev.cirrus.port.DEFAULT_PLAYBACK_FRAME_RATE
 import dev.cirrus.port.R
 import dev.cirrus.port.ThemeMode
-import dev.cirrus.port.backgroundFrameRates
+import dev.cirrus.port.playbackFrameRates
 import dev.cirrus.port.data.LyricStyle
 import dev.cirrus.port.qualityOptions
 import java.text.SimpleDateFormat
@@ -561,19 +562,24 @@ private fun AppearanceSettingsSection(vm: CirrusViewModel) {
                 onCheckedChange = vm::updateDynamicBackground,
             )
             ThinDivider()
-            BackgroundRateRow(vm, enabled = !batterySaver && vm.dynamicBackground)
+            PlaybackRateRow(vm, enabled = !batterySaver)
         }
     }
 }
 
 @Composable
-private fun BackgroundRateRow(vm: CirrusViewModel, enabled: Boolean) {
+private fun PlaybackRateRow(vm: CirrusViewModel, enabled: Boolean) {
     val options = remember {
-        backgroundFrameRates.map { fps ->
-            fps.toString() to if (fps == 0) "跟随屏幕（默认）" else "$fps 帧/秒"
+        playbackFrameRates.map { fps ->
+            fps.toString() to when (fps) {
+                0 -> "跟随屏幕"
+                DEFAULT_PLAYBACK_FRAME_RATE -> "$fps 帧/秒（默认）"
+                else -> "$fps 帧/秒"
+            }
         }
     }
-    val selected = vm.backgroundFrameRate.toString()
+    val selected = vm.playbackFrameRate.toString()
+    val label = "播放页动画帧率上限"
     val wrap = settingsWrap(LocalSettingsWidth.current)
     val body = Modifier.fillMaxWidth().heightIn(min = ExpanderItemMinHeight)
         .padding(
@@ -582,20 +588,30 @@ private fun BackgroundRateRow(vm: CirrusViewModel, enabled: Boolean) {
         )
     val color = LocalCirrusColors.current
     val title: @Composable (Modifier) -> Unit = {
-        Text("播放页背景刷新率", it, if (enabled) color.textPrimary else color.textDisabled, fontSize = 14.sp, lineHeight = 20.sp)
+        Column(it) {
+            Text(label, color = if (enabled) color.textPrimary else color.textDisabled, fontSize = 14.sp, lineHeight = 20.sp)
+            Text(
+                if (enabled) "调低动态背景和歌词的帧率可省电。" else "节电模式已停用动态背景和歌词动画。",
+                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
+                color = color.textSecondary, fontSize = 12.sp, lineHeight = 16.sp,
+            )
+        }
     }
     val selector: @Composable () -> Unit = {
         SettingsDropdown(
-            label = "播放页背景刷新率",
+            label = label,
             selected = options.first { it.first == selected }.second,
             selectedKey = selected, options = options, enabled = enabled,
-            onSelect = { vm.updateBackgroundFrameRate(it.toInt()) },
+            onSelect = { vm.updatePlaybackFrameRate(it.toInt()) },
         )
     }
     if (wrap) {
         Column(body, verticalArrangement = Arrangement.spacedBy(8.dp)) { title(Modifier); selector() }
     } else {
-        Row(body, verticalAlignment = Alignment.CenterVertically) { title(Modifier.weight(1f)); selector() }
+        Row(body, verticalAlignment = Alignment.CenterVertically) {
+            title(Modifier.weight(1f).padding(end = 16.dp))
+            selector()
+        }
     }
 }
 

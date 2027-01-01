@@ -1,11 +1,31 @@
 package dev.cirrus.port.ui
 
+import dev.cirrus.port.data.LyricFragment
 import dev.cirrus.port.data.LyricLine
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.random.Random
 
 class LyricViewportTest {
+    @Test fun lyricFramesSleepOutsideWordTimingsButWakeForOverlapsAndSeeks() {
+        val clock = LyricClock(listOf(
+            LyricLine(100, "One", durationMs = 2000),
+            LyricLine(600, "Two", durationMs = 1200, fragments = listOf(LyricFragment(800, 600, "Two"))),
+            LyricLine(3400, "Three"),
+        ))
+        assertEquals(100, clock.nextUpdate(0, words = true))
+        assertEquals(600, clock.nextUpdate(100, words = true))
+        assertEquals(800, clock.nextUpdate(600, words = true))
+        assertEquals(800, clock.nextUpdate(800, words = true))
+        assertEquals(1399, clock.nextUpdate(1399, words = true))
+        assertEquals(1800, clock.nextUpdate(1400, words = true))
+        assertEquals(2100, clock.nextUpdate(1800, words = true))
+        assertEquals(3400, clock.nextUpdate(2100, words = true))
+        assertEquals(Long.MAX_VALUE, clock.nextUpdate(3400, words = true))
+        assertEquals(900, clock.nextUpdate(900, words = true))
+        assertEquals(1800, clock.nextUpdate(900, words = false))
+    }
+
     @Test fun multipleVoicesMayStartTogetherOrResumeIndependently() {
         val lines = listOf(
             LyricLine(100, "A", durationMs = 900),
@@ -32,6 +52,7 @@ class LyricViewportTest {
         val rows = List(500) { LyricLine(-1, it.toString()) }
         val clock = LyricClock(rows)
         assertFalse(clock.timed)
+        assertEquals(Long.MAX_VALUE, clock.nextUpdate(300_000L, words = true))
         assertEquals(-1, clock.match(300_000L).first)
         val focus = lyricFocusAt(rows, 300_000L, FloatArray(500) { 100f * it }, IntArray(500){70}, 400, 50_000f)
         assertEquals(0, focus.anchor)

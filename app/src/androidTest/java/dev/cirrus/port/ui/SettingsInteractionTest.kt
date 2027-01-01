@@ -394,26 +394,27 @@ class SettingsInteractionTest {
     }
 
     @Test fun contrastSelectionPairsItsLabelWithTheAccentInBothModes() {
-        val options = listOf("auto" to "跟随屏幕（默认）", "60" to "60 帧/秒", "30" to "30 帧/秒")
+        val title = "播放页动画帧率上限"
+        val options = listOf("30" to "30 帧/秒（默认）", "60" to "60 帧/秒", "auto" to "跟随屏幕")
         for (dark in listOf(false, true)) {
             val theme = if (dark) "dark" else "light"
-            var rate by mutableStateOf("auto")
+            var rate by mutableStateOf("30")
             var info by mutableStateOf(false)
             val scale = if (dark) 1.5f else 1f
             render(dark, contrast = true, fontScale = scale) {
                 Column(Modifier.width(244.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("播放页背景刷新率", color = LocalCirrusColors.current.textPrimary)
+                    Text(title, color = LocalCirrusColors.current.textPrimary)
                     SettingsDropdown(
                         selected = options.first { it.first == rate }.second,
                         selectedKey = rate, options = options, onSelect = { rate = it },
-                        label = "播放页背景刷新率",
+                        label = title,
                     )
                     Text("交叉淡化时长", color = LocalCirrusColors.current.textPrimary)
                     CompactSlider(7f, {}, {}, 3f..12f, Modifier.fillMaxWidth())
                 }
-                if (info) SettingsInfoDialog("播放页背景刷新率", "60 帧/秒") { info = false }
+                if (info) SettingsInfoDialog(title, "60 帧/秒") { info = false }
             }
-            ui.onNodeWithContentDescription("播放页背景刷新率").performClick()
+            ui.onNodeWithContentDescription(title).performClick()
             val label = ui.onNode(hasText(options.first().second) and hasAnyAncestor(isSelected()), useUnmergedTree = true)
             val results = mutableListOf<TextLayoutResult>()
             label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
@@ -463,7 +464,7 @@ class SettingsInteractionTest {
         assertFalse(layout.hasVisualOverflow)
         val last = layout.lineCount - 1
         assertTrue(layout.getLineEnd(last, visibleEnd = true) - layout.getLineStart(last) > 1)
-        ui.onNodeWithContentDescription("播放页背景刷新率").assertExists()
+        ui.onNodeWithContentDescription("播放页动画帧率上限").assertExists()
         frame("performance-balanced")
     }
 

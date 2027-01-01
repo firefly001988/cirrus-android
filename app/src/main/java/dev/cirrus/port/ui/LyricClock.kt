@@ -37,6 +37,27 @@ internal class LyricClock(private val lines: List<LyricLine>) {
         return Match(next, first, others)
     }
 
+    /** The next instant that can change the picture. Only an active word
+     * sweep needs a frame immediately. Lines and instrumental gaps can sleep. */
+    fun nextUpdate(position: Long, words: Boolean): Long {
+        if (!timed) return Long.MAX_VALUE
+        val match = match(position)
+        var next = lines.getOrNull(match.next)?.timeMs ?: Long.MAX_VALUE
+        if (match.first < 0) return next
+        fun include(index: Int) {
+            next = minOf(next, end(index))
+            val fragments = lines[index].fragments
+            if (!words || fragments.isEmpty()) return
+            val first = fragments.first().startMs
+            val last = fragments.last()
+            if (position < first) next = minOf(next, first)
+            else if (position < last.startMs + last.durationMs) next = position
+        }
+        include(match.first)
+        match.additional.forEach { include(it) }
+        return next
+    }
+
     private inline fun firstAfter(position: Long, value: (Int) -> Long): Int {
         var lo = 0
         var hi = lines.size

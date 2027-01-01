@@ -44,7 +44,7 @@ internal fun FluentProgressBar(modifier: Modifier = Modifier) {
     if (!visible) return
 
     val color = LocalCirrusColors.current.accent
-    val clock = if (LocalAdvancedEffects.current && LocalWindowInfo.current.isWindowFocused) {
+    val clock = if (LocalPageVisible.current && LocalAdvancedEffects.current && LocalWindowInfo.current.isWindowFocused) {
         rememberInfiniteTransition(label = "pageLoading").animateFloat(
             initialValue = 0f, targetValue = 2_000f,
             animationSpec = infiniteRepeatable(tween(2_000, easing = LinearEasing)),

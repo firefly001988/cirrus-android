@@ -322,7 +322,7 @@ internal fun Modifier.playerControls(followCover: Boolean = false): Modifier {
 internal fun Modifier.playerFrame(motion: PlayerTransition, dock: Rect) = layout { measurable, constraints ->
     // Keep transport state across the whole trip. Once the opaque page has
     // settled, skip both measurement and drawing of the dock underneath.
-    if (motion.connected && motion.progress.value >= 1f) {
+    if (motion.progress.value >= 1f) {
         return@layout layout(constraints.maxWidth, constraints.maxHeight) {}
     }
     val size = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())

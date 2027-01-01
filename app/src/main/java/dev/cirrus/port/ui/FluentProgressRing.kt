@@ -34,7 +34,7 @@ internal fun FluentProgressRing(
     modifier: Modifier = Modifier,
     color: Color = LocalCirrusColors.current.accent,
 ) {
-    val progress = if (LocalAdvancedEffects.current && LocalWindowInfo.current.isWindowFocused) {
+    val progress = if (LocalPageVisible.current && LocalAdvancedEffects.current && LocalWindowInfo.current.isWindowFocused) {
         rememberInfiniteTransition(label = "progressRing").animateFloat(
             initialValue = 0f, targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(RING_DURATION_MS, easing = LinearEasing)),

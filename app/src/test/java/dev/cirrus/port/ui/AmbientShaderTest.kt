@@ -7,6 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AmbientShaderTest {
+    @Test
+    fun waveUsesABoundedBufferInEitherOrientation() {
+        for (software in listOf(true, false)) {
+            val phone = isolationFieldSize(1080, 2400, software)
+            val tablet = isolationFieldSize(3200, 2000, software)
+            val edge = if (software) 128 else 384
+            assertEquals(edge, phone.height)
+            assertEquals(edge, tablet.width)
+            assertEquals(.45f, phone.width.toFloat() / phone.height, .005f)
+            assertEquals(.625f, tablet.height.toFloat() / tablet.width, .005f)
+            assertEquals(72, isolationFieldSize(72, 100, software).width)
+            assertEquals(1, isolationFieldSize(0, 0, software).height)
+        }
+    }
+
     private fun defaultColors(): Array<FloatArray> = Array(4) { index ->
         val color = DefaultAmbientPalette[index]
         floatArrayOf(color.l, color.a, color.b)
