@@ -3,15 +3,20 @@ package dev.cirrus.port.data
 import android.content.SharedPreferences
 import dev.cirrus.port.collectPlaylistPages
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 class ApiException(message: String, val code: Int? = null) : IOException(message)
 
@@ -118,7 +123,7 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         }
     }
 
-    private fun weapiSync(path: String, body: JSONObject, fixCookies: Map<String, String> = emptyMap()): JSONObject {
+    private fun weapiCall(path: String, body: JSONObject, fixCookies: Map<String, String> = emptyMap()): Call {
         val jar = readCookies()
         jar.putAll(fixCookies)
         jar["__remember_me"] = "true"
@@ -135,7 +140,11 @@ class NeteaseApi(private val prefs: SharedPreferences) {
             .header("Referer", "$MUSIC_HOST/")
             .header("Cookie", cookieHeader(jar, encode = false))
             .build()
-        client.newCall(request).execute().use { response ->
+        return client.newCall(request)
+    }
+
+    private fun weapiSync(path: String, body: JSONObject, fixCookies: Map<String, String> = emptyMap()): JSONObject {
+        weapiCall(path, body, fixCookies).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw ApiException("网络请求失败（${response.code}）", response.code)
             val fresh = readCookies()
@@ -233,11 +242,15 @@ class NeteaseApi(private val prefs: SharedPreferences) {
                 codec = entry.nstr("encodeType") ?: entry.nstr("type").orEmpty(),
                 bitsPerSecond = entry.optInt("br"),
             ),
+            lifetimeSeconds = entry.optLong("expi"),
+            fileId = entry.nstr("md5"),
+            sizeBytes = entry.optLong("size"),
         )
     }
 
     /** Used by the ExoPlayer resolving data source on its loader thread. */
-    internal fun resolveAudioBlocking(trackId: Long): ResolvedAudio? {
+    internal fun resolveAudioBlocking(trackId: Long, resumeLevel: String? = null): ResolvedAudio? {
+        if (!resumeLevel.isNullOrBlank()) return audioUrlSync(trackId, resumeLevel)
         val requested = prefs.getString(QUALITY_KEY, "exhigh") ?: "exhigh"
         val candidates = listOf(requested, "exhigh", "standard").distinct()
         for (quality in candidates) {
@@ -276,7 +289,7 @@ class NeteaseApi(private val prefs: SharedPreferences) {
 
     suspend fun getNewTracks(): List<Track> = io {
         val json = weapiSync("v1/discovery/new/songs", JSONObject().put("areaId", 0).put("total", true))
-        json.optJSONArray("data").objects().mapNotNull { parseTrack(it) }
+        json.optJSONArray("data").tracksWithPrivileges(json.optJSONArray("privileges"))
     }
 
     suspend fun getNewAlbums(): List<AlbumRef> = io {
@@ -310,6 +323,31 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         }
     }
 
+    /** SearchSession.SuggestKeywordsAsync. Superseded prefixes should not
+     * keep sockets busy or change the user's session cookies. */
+    suspend fun getSearchSuggestions(input: String): List<String> = withContext(Dispatchers.IO) {
+        val keyword = input.trim()
+        if (keyword.isEmpty()) return@withContext emptyList()
+        val call = weapiCall("search/suggest/keyword", JSONObject().put("s", keyword))
+        call.timeout().timeout(4, TimeUnit.SECONDS)
+        suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use {
+                            if (!it.isSuccessful) throw ApiException("搜索建议暂不可用", it.code)
+                            val json = JSONObject(it.body?.string().orEmpty())
+                            ensureSuccess(json)
+                            parseSearchSuggestions(json)
+                        }
+                    })
+                }
+            })
+        }
+    }
+
     suspend fun search(keyword: String, type: Int, offset: Int = 0, limit: Int = 30): JSONObject = io {
         weapiSync(
             "cloudsearch/pc",
@@ -331,7 +369,8 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         val json = weapiSync("v6/playlist/detail", JSONObject().put("id", id).put("n", 100_000).put("s", 8))
         val obj = json.optJSONObject("playlist") ?: throw ApiException("歌单不存在或已无法访问")
         val playlist = parsePlaylist(obj)
-        var tracks = obj.optJSONArray("tracks").objects().mapNotNull { parseTrack(it) }
+        val privileges = json.optJSONArray("privileges") ?: obj.optJSONArray("privileges")
+        var tracks = obj.optJSONArray("tracks").tracksWithPrivileges(privileges)
         // v6/playlist/detail only inlines the first 10 tracks for user-created playlists.
         // Resolve the remaining entries from playlist.trackIds through the batch song-detail API.
         val orderedIds = obj.optJSONArray("trackIds")?.let { array ->
@@ -342,12 +381,14 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         if (orderedIds.size > tracks.size) {
             val known = tracks.associateBy { it.id }.toMutableMap()
             val missing = orderedIds.filterNot { known.containsKey(it) }
+            val rights = privileges.byTrackId()
             for (chunk in missing.chunked(500)) {
                 val c = JSONArray()
                 for (trackId in chunk) c.put(JSONObject().put("id", trackId))
                 try {
                     val detail = weapiSync("v3/song/detail", JSONObject().put("c", c.toString()))
-                    detail.optJSONArray("songs").objects().mapNotNull { parseTrack(it) }.forEach { known[it.id] = it }
+                    detail.optJSONArray("songs").tracksWithPrivileges(detail.optJSONArray("privileges"), rights)
+                        .forEach { known[it.id] = it }
                 } catch (_: Exception) {
                     // Keep the first page's tracks when the batch-detail endpoint is unavailable.
                 }
@@ -362,7 +403,7 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         val json = weapiSync("v1/album/$id", JSONObject())
         val obj = json.optJSONObject("album") ?: throw ApiException("专辑不存在或已无法访问")
         val album = parseAlbum(obj) ?: throw ApiException("专辑不存在或已无法访问")
-        val songs = json.optJSONArray("songs").objects().mapNotNull { parseTrack(it) }
+        val songs = json.optJSONArray("songs").tracksWithPrivileges(json.optJSONArray("privileges"))
         AlbumDetail(album, songs)
     }
 
@@ -379,7 +420,7 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         }
         ArtistDetail(
             artist = artist.copy(avatarUrl = meta.nstr("img1v1Url")?.asHttps() ?: artist.avatarUrl),
-            tracks = json.optJSONArray("hotSongs").objects().mapNotNull { parseTrack(it) },
+            tracks = json.optJSONArray("hotSongs").tracksWithPrivileges(json.optJSONArray("privileges")),
             aliases = aliases,
             trackCount = meta.optInt("musicSize"),
             albumCount = meta.optInt("albumSize"),
@@ -547,7 +588,8 @@ class NeteaseApi(private val prefs: SharedPreferences) {
             JSONObject(),
             fixCookies = mapOf("os" to "ios")
         )
-        json.optJSONObject("data")?.optJSONArray("dailySongs").objects().mapNotNull { parseTrack(it) }
+        val daily = json.optJSONObject("data")
+        daily?.optJSONArray("dailySongs").tracksWithPrivileges(daily?.optJSONArray("privileges") ?: json.optJSONArray("privileges"))
     }
 
     suspend fun getDailyPlaylists(): List<PlaylistRef> = io {
@@ -561,7 +603,7 @@ class NeteaseApi(private val prefs: SharedPreferences) {
             JSONObject().put("type", "recommend").put("limit", 20).put("areaId", 0)
         )
         json.optJSONArray("result").objects().mapNotNull { item ->
-            parseTrack(item.optJSONObject("song") ?: item)
+            parseTrack(item.optJSONObject("song") ?: item, item.optJSONObject("privilege"))
         }
     }
 
@@ -635,12 +677,15 @@ class NeteaseApi(private val prefs: SharedPreferences) {
         }
     }
 
-    suspend fun getLyrics(trackId: Long, durationMs: Long = 0L): List<LyricLine> = io {
+    suspend fun getLyrics(trackId: Long, durationMs: Long = 0L): List<LyricLine> =
+        getLyricVersions(trackId, durationMs).lines
+
+    internal suspend fun getLyricVersions(trackId: Long, durationMs: Long): LoadedLyrics = io {
         val response = eapiSync(
             INTERFACE3_HOST, "/api/song/lyric/v1", lyricRequest(trackId),
             headerOverrides = androidHeaderOverrides(),
         )
-        parseLyricResponse(response, durationMs)
+        parseLyricVersions(response, durationMs)
     }
 
     suspend fun createQrLogin(): QrLogin = io {

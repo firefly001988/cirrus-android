@@ -2,6 +2,9 @@ package dev.cirrus.port.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +34,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -110,6 +115,7 @@ internal fun CollectionPage(
             height = height,
             modifier = Modifier.align(Alignment.TopCenter),
             parallaxY = offset,
+            listState = list,
             loading = loading,
             trailing = if (wrap) fixedActions else actionRow,
             belowTitle = if (wrap) {
@@ -144,20 +150,44 @@ internal fun CollectionState(
     }
 }
 
+/** Cache the moving card, not the scrolling page beneath it. Translation
+ * stays in the layer phase so drag deltas never invalidate the header tree. */
+@Composable
+internal fun Modifier.translatedHeader(offset: () -> Float): Modifier {
+    val composite = LocalAdvancedEffects.current
+    return graphicsLayer {
+        translationY = offset()
+        if (composite) compositingStrategy = CompositingStrategy.Offscreen
+    }
+}
+
+/** The transparent WinUI ViewHeader participates in hit testing. Attach the
+ * input target inside the moving surface, never to its expanded layout slot.
+ * A drag or wheel scroll still moves the list that is currently on screen. */
+internal fun Modifier.headerInput(list: LazyListState? = null): Modifier =
+    if (list == null) pointerInput(Unit) { detectTapGestures { } }
+    else scrollable(list, Orientation.Vertical, reverseDirection = true)
+
 /** The same interruptible implicit layout clock drives every detail header. */
 @Composable
-internal fun headerTransition(collapsed: Boolean): Pair<Float, Float> {
-    val progress by animateFloatAsState(
+internal fun headerTransitionStates(collapsed: Boolean): Pair<State<Float>, State<Float>> {
+    val progress = animateFloatAsState(
         targetValue = if (collapsed) 1f else 0f,
         animationSpec = tween(ACRYLIC_DIMENSION_MS, easing = FLYOUT_EASING),
         label = "headerProgress",
     )
-    val acrylicAlpha by animateFloatAsState(
+    val acrylicAlpha = animateFloatAsState(
         targetValue = if (collapsed) 1f else 0f,
         animationSpec = tween(ACRYLIC_HEADER_COLLAPSE_MS, easing = FLYOUT_EASING),
         label = "pageHeaderAcrylic",
     )
     return progress to acrylicAlpha
+}
+
+@Composable
+internal fun headerTransition(collapsed: Boolean): Pair<Float, Float> {
+    val (progress, opacity) = headerTransitionStates(collapsed)
+    return progress.value to opacity.value
 }
 
 /**
@@ -179,6 +209,7 @@ fun PageHeaderBar(
     trailing: (@Composable RowScope.() -> Unit)? = null,
     /** Expanded/compact bar height: 76 for ForYou/Browse/Library/CloudDrive/Settings, 120 for SearchResult. */
     height: Dp = PAGE_HEADER_HEIGHT,
+    listState: LazyListState? = null,
     /** Extra row inside the bar (SearchResult TokenView category chips), 16 dp below the title. */
     belowTitle: (@Composable () -> Unit)? = null,
 ) {
@@ -215,9 +246,10 @@ fun PageHeaderBar(
                 .offset(y = PAGE_HEADER_TOP)
                 .width(headerWidth)
                 .height(height)
-                .graphicsLayer {
-                    translationY = (parallaxY?.value ?: 0f).coerceIn(-collapsePx, 0f) + collapsePx * progress
-                },
+                .translatedHeader {
+                    (parallaxY?.value ?: 0f).coerceIn(-collapsePx, 0f) + collapsePx * progress
+                }
+                .headerInput(listState),
         ) {
             // HeaderBackgroundBorder: transparent in Expanded, acrylic + stroke in Compact.
             if (acrylicAlpha > 0f) {

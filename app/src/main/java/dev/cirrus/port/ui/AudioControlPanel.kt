@@ -309,9 +309,11 @@ private fun ToneControls(audio: PlaybackAudio, railHeight: Dp) {
         val band = (maxWidth / tones.gains.size).coerceAtLeast(42.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             tones.gains.forEachIndexed { index, value ->
-                EqualizerBand(tones.frequenciesHz[index], value, tones.minimum, tones.maximum, band, railHeight) {
-                    audio.changeBand(index, it)
-                }
+                EqualizerBand(
+                    tones.frequenciesHz[index], value, tones.minimum, tones.maximum, band, railHeight,
+                    preview = { audio.previewBand(index, it) },
+                    commit = { audio.changeBand(index, it) },
+                )
             }
         }
     }
@@ -331,7 +333,8 @@ internal fun gainLabel(mb: Int): String {
 
 @Composable
 private fun EqualizerBand(
-    hz: Int, level: Int, minimum: Int, maximum: Int, width: Dp, height: Dp, commit: (Float) -> Unit,
+    hz: Int, level: Int, minimum: Int, maximum: Int, width: Dp, height: Dp,
+    preview: (Int?) -> Unit, commit: (Float) -> Unit,
 ) {
     val c = LocalCirrusColors.current
     var editing by remember(hz) { mutableStateOf<Int?>(null) }
@@ -342,6 +345,7 @@ private fun EqualizerBand(
         if (editing != null) 5f else if (hovered) 7f else 6f, tween(CONTROL_STATE_MS), label = "bandThumb",
     )
     val change by rememberUpdatedState(commit)
+    val audition by rememberUpdatedState(preview)
     Column(
         Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -362,12 +366,16 @@ private fun EqualizerBand(
                 }
                 .pointerInput(hz, minimum, maximum) {
                     detectVerticalDragGestures(
-                        onDragCancel = { editing = null },
+                        onDragCancel = { audition(null); editing = null },
                         onDragEnd = { editing?.let { change(it.toFloat()) }; editing = null },
                     ) { pointer, _ ->
                         pointer.consume()
                         val t = 1f - ((pointer.position.y - 10.dp.toPx()) / (size.height - 20.dp.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        editing = bandLevel(minimum + t * (maximum - minimum), minimum, maximum)
+                        val next = bandLevel(minimum + t * (maximum - minimum), minimum, maximum)
+                        if (editing != next) {
+                            editing = next
+                            audition(next)
+                        }
                     }
                 },
         ) {

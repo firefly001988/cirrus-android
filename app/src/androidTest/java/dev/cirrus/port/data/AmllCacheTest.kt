@@ -53,7 +53,7 @@ class AmllCacheTest {
             else AmllResponse(503)
         }
         val loader = LyricLoader(
-            netease = { _, _ -> listOf(LyricLine(0, "Native")) },
+            netease = { _, _ -> LoadedLyrics(listOf(LyricLine(0, "Native")), LyricSource.NETEASE) },
             amll = { id, duration -> repo.get(id, duration, mirror) },
         )
         assertEquals(LyricSource.NETEASE, loader.load(10, 10_000, true)?.source)

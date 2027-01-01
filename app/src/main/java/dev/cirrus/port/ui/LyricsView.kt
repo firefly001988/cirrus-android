@@ -198,7 +198,11 @@ fun GlidyLyrics(
         if (clock.timed && isPlaying && effects) {
             while (isActive) {
                 if (frameSync) withFrameNanos { } else delay(33L)
-                smoothPosition.longValue = maxOf(floor, position + (SystemClock.uptimeMillis() - tickAt))
+                // The controller normally publishes progress every 250 ms. Do
+                // not keep singing indefinitely when the audio clock stalls.
+                val elapsed = SystemClock.uptimeMillis() - tickAt
+                smoothPosition.longValue = maxOf(floor, position + elapsed.coerceAtMost(330L))
+                if (elapsed >= 330L) break
             }
         }
     }

@@ -58,8 +58,9 @@ class InteractionReviewTest {
     fun oneTimelineFollowsTheArtwork() {
         val model = ui.runOnIdle { vm }
         ui.waitUntil(10_000) { model.playback.connected }
-        // Deliver a metadata-only transition so the app sees a non-zero duration as it would
-        // during playback. No prepare()/play(), network media or private-field writes.
+        // Keep a real, paused timeline while scrubbing. Clearing the session would
+        // explicitly remove its queue and dock.
+        val file = silentWav(ui.activity.cacheDir, seconds = (sample.durationMs / 1000).toInt())
         val controller = ui.runOnIdle {
             val token = SessionToken(ui.activity, ComponentName(ui.activity, PlaybackService::class.java))
             MediaController.Builder(ui.activity, token).buildAsync()
@@ -71,16 +72,17 @@ class InteractionReviewTest {
                 model.push(Route.Settings)
                 model.playback.queue.add(sample)
                 model.playback.onTrackChanged = null
+                controller.pause()
                 controller.setMediaItem(
-                    MediaItem.Builder().setMediaId(sample.id.toString()).setUri(sample.coverUrl).build(),
+                    MediaItem.Builder().setMediaId(sample.id.toString()).setUri(android.net.Uri.fromFile(file)).build(),
+                    54_000L,
                 )
+                controller.prepare()
             }
-            ui.waitUntil(10_000) { model.playback.durationMs == sample.durationMs }
-            // Detach the placeholder from the idle engine. Its unprepared position is zero
-            // and would otherwise overwrite the inspection position on the next service tick.
-            ui.runOnIdle { controller.clearMediaItems() }
-            ui.waitForIdle()
-            ui.runOnIdle { model.playback.seekTo(54_000) }
+            ui.waitUntil(10_000) {
+                model.playback.durationMs == sample.durationMs && model.playback.positionMs == 54_000L &&
+                    model.playback.streamLabelFor(sample.id).isNotEmpty()
+            }
             frame("bar-00-rest", 1000)
             val bar = ui.onNodeWithContentDescription("打开播放页")
             bar.performMouseInput { enter(center) }
@@ -146,6 +148,7 @@ class InteractionReviewTest {
                 model.playback.onTrackChanged = previousListener
                 model.playback.queue.clear()
             }
+            file.delete()
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -32,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -236,7 +236,6 @@ internal fun ProfileContent(
         USER_HEADER_COLLAPSE + (20.sp.toDp() - 20.dp).coerceAtLeast(0.dp) * 7
     }
     val travel = expandedHeight - PAGE_HEADER_HEIGHT
-    val parallax = rememberPageOffset(state, travel)
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val compact = usesNarrowDetailHeader(maxWidth)
         val available = maxWidth - 32.dp
@@ -321,7 +320,7 @@ internal fun ProfileContent(
                 }
             }
         }
-        ProfileHeader(vm, user, parallax, expandedHeight, travel)
+        ProfileHeader(vm, user, state, expandedHeight, travel)
     }
 }
 
@@ -335,7 +334,8 @@ private val USER_HEADER_COLLAPSE = 232.dp
  *   out of the scroll distance so the first group remains accessible.
  */
 @Composable
-private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, parallaxY: State<Float>, expandedHeight: Dp, travel: Dp) {
+private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, list: LazyListState, expandedHeight: Dp, travel: Dp) {
+    val parallaxY = rememberPageOffset(list, travel)
     val colors = LocalCirrusColors.current
     val density = LocalDensity.current
     val collapsePx = with(density) { travel.toPx() }
@@ -369,7 +369,8 @@ private fun ProfileHeader(vm: CirrusViewModel, user: UserProfile, parallaxY: Sta
                 .offset(y = 16.dp)
                 .width(headerWidth)
                 .height(boxHeight)
-                .graphicsLayer { translationY = parallaxY.value * (1f - progress) },
+                .translatedHeader { parallaxY.value * (1f - progress) }
+                .headerInput(list),
         ) {
             if (acrylicAlpha > 0f) {
                 AcrylicSurface(

@@ -34,6 +34,100 @@ import org.junit.Test
 class LyricGlowTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun negativeBearingInkDoesNotRiseOrLightBeforeTheNextWord() {
+        val text = "A j"
+        val fragments = listOf(LyricFragment(0, 700, "A "), LyricFragment(1400, 600, "j"))
+        var time by mutableLongStateOf(-1)
+        lateinit var layout: TextLayoutResult
+        ui.runOnIdle {
+            ui.activity.setContent {
+                val measure = rememberTextMeasurer()
+                val px = with(LocalDensity.current) { 66.dp.toPx() }
+                val font = with(LocalDensity.current) { 66.dp.toSp() }
+                val measured = remember(measure) {
+                    measure.measure(text, TextStyle(
+                        color = Color.White, fontSize = font, fontWeight = FontWeight.Bold,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    ))
+                }
+                SideEffect { layout = measured }
+                Column(Modifier.fillMaxSize().background(Color.Black), verticalArrangement = Arrangement.Center) {
+                    for (style in listOf(LyricStyle.Character, LyricStyle.Word)) {
+                        val motion = remember(measured, style) { LyricLineMotion(measured, fragments, px, style) }
+                        Box(Modifier.size(220.dp, 116.dp).testTag(style.name).drawBehind {
+                            translate(16.dp.toPx(), 12.dp.toPx()) { motion.drawLetters(this, time, true, .4f, 1f) }
+                        })
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        val start = with(ui.density) { 16.dp.toPx() } + layout.getBoundingBox(1).center.x
+        for (style in listOf(LyricStyle.Character, LyricStyle.Word)) {
+            fun pixels(at: Long): PixelMap {
+                ui.runOnIdle { time = at }
+                ui.waitForIdle()
+                return ui.onNodeWithTag(style.name).captureToImage().toPixelMap()
+            }
+            val rest = pixels(-1)
+            val waiting = pixels(1300)
+            val sung = pixels(1999)
+            var bright = 0
+            var early = 0
+            for (x in start.roundToInt() until rest.width) for (y in 0 until rest.height) {
+                if (abs(waiting[x, y].red - rest[x, y].red) > .10f) early++
+                if (sung[x, y].red > .85f) bright++
+            }
+            assertEquals("Premature ink in $style", 0, early)
+            assertTrue("The next glyph never lit", bright > 10)
+        }
+    }
+
+    @Test fun highlightCannotCrossATimedGapInsideAWord() {
+        val fragments = listOf(LyricFragment(0, 550, "m"), LyricFragment(1450, 900, "j"))
+        lateinit var layout: TextLayoutResult
+        var time by mutableLongStateOf(995)
+        ui.runOnIdle {
+            ui.activity.setContent {
+                val measure = rememberTextMeasurer()
+                val font = with(LocalDensity.current) { 58.dp.toSp() }
+                val measured = remember(measure) {
+                    measure.measure("mj", TextStyle(
+                        color = Color.White, fontSize = font, fontWeight = FontWeight.Bold,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    ))
+                }
+                SideEffect { layout = measured }
+                val motion = remember(measured) { LyricLineMotion(measured, fragments, 58f, LyricStyle.Word) }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(200.dp, 104.dp).background(Color.Black).testTag("timed").drawBehind {
+                        translate(top = 12.dp.toPx()) { motion.drawLetters(this, time, true, .35f, 1f) }
+                    })
+                }
+            }
+        }
+        ui.waitForIdle()
+        fun bright(): Int {
+            val ink = ui.onNodeWithTag("timed").captureToImage().toPixelMap()
+            var count = 0
+            val start = layout.getBoundingBox(1).left.roundToInt()
+            val baseline = layout.firstBaseline + with(ui.density) { 12.dp.toPx() } - 58f * .115f
+            for (x in 0 until ink.width) {
+                for (y in 0 until ink.height) {
+                    if ((x > start || y > baseline + 2f) && ink[x, y].red > .45f) count++
+                }
+            }
+            return count
+        }
+        assertEquals(0, bright())
+        ui.runOnIdle { time = 2200 }
+        assertTrue(bright() > 10)
+        ui.runOnIdle { time = 600 }
+        assertEquals(0, bright())
+    }
+
     @Test fun englishLiftsOnCueWhilePreviousWordsKeepTheirAfterglow() {
         val fragments = listOf(
             LyricFragment(0, 500, "S"), LyricFragment(500, 500, "K"), LyricFragment(1000, 500, "Y "),

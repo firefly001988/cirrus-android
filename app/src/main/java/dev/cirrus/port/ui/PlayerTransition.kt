@@ -7,6 +7,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,6 +26,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -176,6 +180,74 @@ internal fun Modifier.playerFocusTarget(mini: Boolean): Modifier {
         }
     }
     return focusRequester(focus)
+}
+
+/** Long-pressing the dock starts relative scrubbing, so a stationary finger
+ * never jumps to the absolute time under it. Leave normal taps and upward
+ * swipes to the child controls until the platform long-press timeout. */
+@Composable
+internal fun Modifier.holdToSeek(
+    trackId: Long, length: Long,
+    position: () -> Long, onPreview: (Long?) -> Unit, onSeek: (Long) -> Unit,
+): Modifier {
+    val mediaId by rememberUpdatedState(trackId)
+    val duration by rememberUpdatedState(length)
+    val current by rememberUpdatedState(position)
+    val preview by rememberUpdatedState(onPreview)
+    val seek by rememberUpdatedState(onSeek)
+    // Keep ownership of release even when playback advances mid-hold.
+    // Restarting pointerInput on a track change would leak a tap to the dock.
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val id = mediaId
+            val total = duration
+            if (total <= 0L) return@awaitEachGesture
+            if (down.type != PointerType.Touch && down.type != PointerType.Stylus) return@awaitEachGesture
+            val slop = viewConfiguration.touchSlop
+            val earlyEnd = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val tip = event.changes.singleOrNull() ?: break
+                    if (tip.id != down.id || !tip.pressed || tip.isConsumed ||
+                        (tip.position - down.position).getDistance() > slop) break
+                }
+            }
+            if (earlyEnd != null) return@awaitEachGesture
+
+            val start = current().coerceIn(0L, total)
+            val width = size.width.coerceAtLeast(1)
+            var moved = false
+            var cancelled = id != mediaId || total != duration
+            if (!cancelled) preview(start)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val tip = event.changes.singleOrNull()
+                    if (cancelled || tip == null || tip.id != down.id || tip.isConsumed ||
+                        id != mediaId || total != duration) {
+                        cancelled = true
+                        preview(null)
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) break
+                        continue
+                    }
+                    val travel = tip.position.x - down.position.x
+                    moved = moved || kotlin.math.abs(travel) > slop
+                    val target = (start + total * (travel.toDouble() / width)).toLong().coerceIn(0L, total)
+                    // Consume release as well, including a hold without movement.
+                    tip.consume()
+                    if (!tip.pressed) {
+                        if (moved) seek(target)
+                        break
+                    }
+                    if (moved) preview(target)
+                }
+            } finally {
+                preview(null)
+            }
+        }
+    }
 }
 
 /** Vertical drag arbitration leaves the horizontal timeline and nested scrolling lyrics alone. */

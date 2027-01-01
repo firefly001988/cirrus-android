@@ -67,8 +67,8 @@ jobs:
           VARIANT: ${{ steps.build.outputs.variant }}
         run: |
           set -euo pipefail
-          if [[ ! -f "$ANDROID_HOME/platforms/android-34/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/apksigner" ]]; then
-            sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/34.0.0/apksigner" ]]; then
+            sdkmanager "platforms;android-35" "build-tools;34.0.0"
           fi
           ./gradlew --no-daemon -Pcirrus.unsignedRelease=true ":app:test${VARIANT^}UnitTest" ":app:assemble${VARIANT^}"
 

@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -161,7 +161,9 @@ internal fun acrylicNoiseBitmap(): ImageBitmap {
 /** Ambient field shared from `MicaBackground` / `IsolationBackground` into acrylic surfaces. */
 internal data class AcrylicBackdrop(val colors: List<Color>)
 
-internal val LocalAcrylicBackdrop = staticCompositionLocalOf { AcrylicBackdrop(emptyList()) }
+// The system wallpaper palette arrives asynchronously. Invalidate only the
+// surfaces using this fallback, not the entire page and its lazy rows.
+internal val LocalAcrylicBackdrop = compositionLocalOf { AcrylicBackdrop(emptyList()) }
 
 @Composable
 internal fun ProvideAcrylicBackdrop(colors: List<Color>, content: @Composable () -> Unit) {
@@ -219,7 +221,7 @@ internal fun AcrylicSurface(
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
 ) {
     val colors = LocalCirrusColors.current
-    val field = LocalAcrylicBackdrop.current.colors
+    val field = if (source == null && staticBackdrop == null) LocalAcrylicBackdrop.current.colors else emptyList()
     val params = tintOverride ?: acrylicTintFor(colors.isDark)
     val enabled by animateFloatAsState(
         if (LocalAdvancedEffects.current) 1f else 0f,

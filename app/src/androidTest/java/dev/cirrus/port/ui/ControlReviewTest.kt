@@ -86,7 +86,7 @@ class ControlReviewTest {
         val priorHistory = model.prefs.getString("search_history", null)
         val depth = model.backStack.size
         try {
-            render { SearchScreen(model) { emptyList() } }
+            render { SearchScreen(model, suggest = { emptyList() }) { emptyList() } }
             val field = ui.onNode(hasSetTextAction())
             field.performClick().performTextReplacement("  mygo  ")
             field.performKeyInput { keyDown(Key.Enter) }
@@ -372,8 +372,10 @@ class ControlReviewTest {
             ui.onNodeWithText("桌面歌词").assertDoesNotExist()
             frame("motion-settings")
             list.performScrollToIndex(2)
-            frame("crossfade")
+            // The playback section can extend past the first screen on phones.
             val crossfade = ui.onNodeWithText("音频交叉淡化")
+            crossfade.performScrollTo().assertIsDisplayed()
+            frame("crossfade")
             crossfade.assertIsOff().performClick()
             crossfade.assertIsOn()
             val length = ui.onNodeWithText("交叉淡化时长")

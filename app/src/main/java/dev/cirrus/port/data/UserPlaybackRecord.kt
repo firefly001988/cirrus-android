@@ -21,7 +21,8 @@ internal fun listeningRecordRequest(userId: Long, period: ListeningPeriod): JSON
  * a zero count must never be converted into a fabricated number of plays. */
 internal fun parseUserPlaybackRecords(json: JSONObject, period: ListeningPeriod): List<UserPlaybackRecord> =
     json.objects(period.key).mapNotNull { entry ->
-        val track = entry.optJSONObject("song")?.let(::parseTrack) ?: return@mapNotNull null
+        val track = entry.optJSONObject("song")?.let { parseTrack(it, entry.optJSONObject("privilege")) }
+            ?: return@mapNotNull null
         UserPlaybackRecord(
             track = track,
             plays = entry.optLong("playCount").coerceAtLeast(0L),

@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cirrus.port.MainActivity
 import dev.cirrus.port.captureDeviceFrame
+import dev.cirrus.port.data.Track
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +28,45 @@ import org.junit.Test
 /** A fixed two-tone field makes changes to the player material measurable. */
 class BarMaterialTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    // A separate restart scope mirrors AcrylicSurface reading its palette.
+    @Composable
+    private fun MaterialReader(onRead: (List<Color>) -> Unit) {
+        val current = LocalAcrylicBackdrop.current.colors
+        SideEffect { onRead(current) }
+    }
+
+    @Test fun wallpaperChangeUpdatesTheMaterialWithoutRebuildingTrackRows() {
+        var palette by mutableStateOf(listOf(Color.Blue, Color.White))
+        var seen: List<Color>? = null
+        var rows = 0
+
+        // The same page stays mounted as the asynchronous palette arrives.
+        val page: @Composable () -> Unit = {
+            Column {
+                MaterialReader { seen = it }
+                MotionColumn {
+                    item {
+                        SideEffect { rows++ }
+                        TrackRow(Track(42, "曲目"), onNavigate = {}, onClick = {}, showCover = false)
+                    }
+                }
+            }
+        }
+        ui.runOnIdle {
+            ui.activity.setContent { ProvideAcrylicBackdrop(palette, page) }
+        }
+        val before = ui.runOnIdle {
+            assertEquals(palette, seen)
+            assertTrue(rows > 0)
+            palette = listOf(Color.Red, Color.Black)
+            rows
+        }
+        ui.runOnIdle {
+            assertEquals(palette, seen)
+            assertEquals("Palette recomposed page content", before, rows)
+        }
+    }
 
     @Test fun playerAllowsMoreColourThroughWithoutDimmingItsForeground() {
         var player by mutableStateOf(false)

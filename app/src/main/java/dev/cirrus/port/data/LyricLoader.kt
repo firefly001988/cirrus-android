@@ -14,11 +14,23 @@ enum class LyricSource(val label: String) {
     NETEASE("网易云音乐"),
 }
 
-internal data class LoadedLyrics(val lines: List<LyricLine>, val source: LyricSource)
+internal data class LoadedLyrics(
+    val lines: List<LyricLine>,
+    val source: LyricSource,
+    // Available only when the native word clock needed repair or resegmentation.
+    val lineFallback: List<LyricLine>? = null,
+    val translatedLines: List<LyricLine>? = null,
+) {
+    fun linesFor(autoAdapt: Boolean, mode: LyricMode = LyricMode.Original): List<LyricLine> = when {
+        !autoAdapt && lineFallback != null -> lineFallback
+        mode == LyricMode.Translation && translatedLines != null -> translatedLines
+        else -> lines
+    }
+}
 
 /** Called on the view model's main dispatcher. The two sources own their IO. */
 internal class LyricLoader(
-    private val netease: suspend (Long, Long) -> List<LyricLine>,
+    private val netease: suspend (Long, Long) -> LoadedLyrics,
     private val amll: suspend (Long, Long) -> List<LyricLine>,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
@@ -53,11 +65,11 @@ internal class LyricLoader(
                 throw e
             } catch (e: Exception) {
                 if (timed.isEmpty()) throw e
-                emptyList()
+                null
             }
             when {
-                timed.isNotEmpty() && native.none { it.fragments.isNotEmpty() } -> LoadedLyrics(timed, LyricSource.AMLL)
-                native.isNotEmpty() -> LoadedLyrics(native, LyricSource.NETEASE)
+                timed.isNotEmpty() && native?.lines.orEmpty().none { it.fragments.isNotEmpty() } -> LoadedLyrics(timed, LyricSource.AMLL)
+                native != null && native.lines.isNotEmpty() -> native
                 else -> return null
             }
         }

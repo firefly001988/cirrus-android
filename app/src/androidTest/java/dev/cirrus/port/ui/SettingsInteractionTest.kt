@@ -118,7 +118,7 @@ class SettingsInteractionTest {
         ui.onNodeWithText("Microsoft/XamlBehaviors").assertDoesNotExist()
         ui.onNodeWithText("dotnet/roslyn").assertDoesNotExist()
         for (path in listOf(
-            "JetBrains/kotlin", "Kotlin/kotlinx.coroutines", "androidx/androidx", "androidx/media",
+            "JetBrains/kotlin", "Kotlin/kotlinx.coroutines", "androidx/androidx", "androidx/media", "xiph/flac",
             "coil-kt/coil", "square/okhttp", "zxing/zxing", "microsoft/fluentui-system-icons",
             "amll-dev/amll-ttml-db", "HyPlayer/HyPlayer", "HyPlayer/HyPlayer.NeteaseProvider",
         )) checkLink(path, path)
@@ -179,6 +179,61 @@ class SettingsInteractionTest {
             toggle.performClick().assertIsOn()
             ui.runOnIdle { assertTrue(model.prefs.getBoolean("prefer_amll", false)) }
         } finally { ui.runOnUiThread { model.updatePreferAmll(original) } }
+    }
+
+    @Test fun rememberQueueSwitchPersistsIndependentlyOfDirectSwitch() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val original = model.playbackResume.enabled
+        val direct = model.directSwitch
+        try {
+            render(dark = true) { SettingsScreen(model) }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+            val toggle = ui.onNodeWithContentDescription("保留上次启动的歌单")
+            toggle.performScrollTo().assertIsDisplayed().performClick()
+            ui.runOnIdle {
+                assertEquals(!original, model.playbackResume.enabled)
+                assertEquals(!original, model.prefs.getBoolean("remember_playback_queue", original))
+                assertEquals(direct, model.directSwitch)
+            }
+            frame("remember-queue")
+            toggle.performClick()
+            ui.runOnIdle { assertEquals(original, model.playbackResume.enabled) }
+        } finally {
+            ui.runOnUiThread { model.playbackResume.setRememberQueue(original) }
+        }
+    }
+
+    @Test fun lyricTimingTogglePersistsWithoutChangingWordStyleOrSource() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
+        val original = model.autoAdaptLyricTiming
+        val source = model.preferAmll
+        val style = model.lyricStyle
+        val highlighting = model.wordHighlighting
+        try {
+            ui.runOnIdle { model.updateAutoAdaptLyricTiming(true) }
+            render { SettingsScreen(model) }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+            val toggle = ui.onNodeWithContentDescription("逐字歌词不同步时")
+            toggle.performScrollTo().assertIsOn().assertTextContains("自动适配")
+            frame("lyric-timing-auto")
+            toggle.performClick().assertIsOff().assertTextContains("整首回退")
+            frame("lyric-timing-fallback")
+            ui.runOnIdle {
+                assertFalse(model.autoAdaptLyricTiming)
+                assertFalse(model.prefs.getBoolean("auto_adapt_lyric_timing", true))
+                assertEquals(source, model.preferAmll)
+                assertEquals(style, model.lyricStyle)
+                assertEquals(highlighting, model.wordHighlighting)
+            }
+            render(dark = true, fontScale = 1.35f) { SettingsScreen(model) }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+            toggle.performScrollTo().assertIsOff().assertTextContains("整首回退")
+            frame("lyric-timing-dark")
+            toggle.performClick().assertIsOn()
+            ui.runOnIdle { assertTrue(model.prefs.getBoolean("auto_adapt_lyric_timing", false)) }
+        } finally {
+            ui.runOnUiThread { model.updateAutoAdaptLyricTiming(original) }
+        }
     }
 
     @Test fun lyricStyleHelpSitsBesideItsLabelAndSupportsHoverAndTap() {

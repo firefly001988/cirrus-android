@@ -3,6 +3,7 @@ package dev.cirrus.port.ui
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.Animatable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -53,16 +54,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -93,6 +95,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import dev.cirrus.port.data.COPYRIGHT_NOTICE
 import dev.cirrus.port.data.Track
 import dev.cirrus.port.data.UserPlaybackRecord
 import dev.cirrus.port.data.formatPlayCount
@@ -705,7 +708,7 @@ fun MediaCard(
                 .border(1.dp, colors.stroke, artworkShape),
         ) {
             var tone by remember(imageUrl, badgeAlignment) { mutableStateOf<Color?>(null) }
-            CirrusImage(
+            ListArtwork(
                 imageUrl, title, Modifier.fillMaxSize(), ContentScale.Crop,
                 onArtwork = if (badge != null && LocalAdvancedEffects.current) {
                     { bitmap -> tone = badgeTone(bitmap, left = badgeAlignment == Alignment.TopStart) }
@@ -762,6 +765,56 @@ fun MediaCard(
     }
 }
 
+internal val LocalTrackNotice = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Keep the badge beside the title even when the title is ellipsized. */
+@Composable
+internal fun VipBadge(onArtwork: Boolean = false, muted: Boolean = false) {
+    val colors = LocalCirrusColors.current
+    val ink = when {
+        onArtwork -> Color.White
+        muted -> colors.textSecondary
+        else -> colors.accent
+    }
+    val shape = RoundedCornerShape(3.dp)
+    Spacer(Modifier.width(5.dp))
+    Text(
+        "VIP", fontSize = 9.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, color = ink,
+        maxLines = 1, softWrap = false, letterSpacing = 0.3.sp,
+        modifier = Modifier.background(ink.copy(alpha = .09f), shape)
+            .border(1.dp, ink.copy(alpha = if (colors.highContrast) 1f else .55f), shape)
+            .padding(horizontal = 3.dp),
+    )
+}
+
+@Composable
+private fun unavailableAction(): () -> Unit {
+    val notify = LocalTrackNotice.current
+    val context = LocalContext.current
+    return {
+        if (notify != null) notify(COPYRIGHT_NOTICE)
+        else android.widget.Toast.makeText(context, COPYRIGHT_NOTICE, android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Most rows pass through the viewport untouched. Allocate a colour clock
+ * only on the first hover/press, then keep it for the reverse transition. */
+@Composable
+private fun Modifier.trackFill(target: Color): Modifier {
+    val fill = remember { lazy(LazyThreadSafetyMode.NONE) { Animatable(Color.Transparent) } }
+    if (target == Color.Transparent && !fill.isInitialized()) return this
+    val color = fill.value
+    LaunchedEffect(target) {
+        color.animateTo(target, tween(CONTROL_STATE_MS, easing = FLYOUT_EASING))
+    }
+    return drawBehind {
+        if (color.value.alpha > 0f) {
+            val radius = 4.dp.toPx()
+            drawRoundRect(color.value, cornerRadius = CornerRadius(radius))
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackRow(
@@ -787,32 +840,42 @@ fun TrackRow(
     // Search rows start at the same visible edge as cover cards, including the 2 dp row margin.
     contentInset: Dp = if (LocalCompactLayout.current) 6.dp else 10.dp,
     record: UserPlaybackRecord? = null,
+    // Position in the lazy container, including leading headers and dividers.
+    listIndex: Int? = null,
 ) {
-    var moreBounds by remember { mutableStateOf(Rect.Zero) }
+    // LayoutCoordinates already follows a moving lazy item. Resolve the
+    // window rectangle only when the user actually opens its menu.
+    val unavailable = track.copyrightUnavailable
+    val activate = if (unavailable) unavailableAction() else onClick
+    val navigate: (Route) -> Unit = if (unavailable) ({ activate() }) else onNavigate
+    val rowAnchor = remember { ContextAnchor() }
+    val menuAnchor = if (showMoreButton && onMore != null) remember { ContextAnchor() } else rowAnchor
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered = interaction.contentHovered()
     val colors = LocalCirrusColors.current
     val compact = LocalCompactLayout.current
     val inPlayer = primaryTint != null || secondaryTint != null
-    val rowColor by animateColorAsState(
-        when {
-            inPlayer && pressed -> Color(0x13FFFFFF)
-            inPlayer && hovered -> Color(0x20FFFFFF)
-            else -> colors.cardInteractionFill(pressed, hovered)
-        },
-        tween(CONTROL_STATE_MS, easing = FLYOUT_EASING), label = "trackFill",
-    )
+    val rowColor = when {
+        unavailable -> Color.Transparent
+        inPlayer && pressed -> Color(0x13FFFFFF)
+        inPlayer && hovered -> Color(0x20FFFFFF)
+        else -> colors.cardInteractionFill(pressed, hovered)
+    }
     val rowStroke = if (inPlayer) Color(0x1FFFFFFF) else colors.cardStroke
-    val titleColor = primaryTint ?: (if (isCurrent) colors.accent else colors.textPrimary)
+    val titleColor = primaryTint ?: when {
+        unavailable -> colors.textSecondary
+        isCurrent -> colors.accent
+        else -> colors.textPrimary
+    }
     val secondaryColor = secondaryTint ?: colors.textSecondary
     val tertiaryColor = secondaryTint ?: colors.textTertiary
     // TrackListItem.xaml: Grid Height="56" Margin="2" Padding="8 2" ColumnSpacing="8" CornerRadius="4";
     // columns 40 | 48 | 3* | 2* | 3* | 40.
     val subtitleText = when {
-        metadata != null -> track.links(metadata, onNavigate)
+        metadata != null -> track.links(metadata, navigate)
         compact && (showArtists || showAlbum) && (track.artists.isNotEmpty() || track.albumName.isNotBlank()) ->
-            track.links(if (showAlbum) TrackMetadata.Credits else TrackMetadata.Artists, onNavigate)
+            track.links(if (showAlbum) TrackMetadata.Credits else TrackMetadata.Artists, navigate)
         else -> AnnotatedString(track.subtitle)
     }
     Row(
@@ -820,27 +883,27 @@ fun TrackRow(
             .fillMaxWidth()
             .padding(2.dp)
             .heightIn(min = if (compact) 48.dp else 56.dp)
-            .clip(ControlShape)
-            .background(rowColor)
-            .then(if (hovered || pressed) Modifier.border(1.dp, rowStroke, ControlShape) else Modifier)
+            .then(if (unavailable && !colors.highContrast) Modifier.graphicsLayer { alpha = .55f } else Modifier)
+            .trackFill(rowColor)
+            .then(if (!unavailable && (hovered || pressed)) Modifier.border(1.dp, rowStroke, ControlShape) else Modifier)
             .fluentFocusRing(interaction, dark = inPlayer || colors.isDark)
             .semantics {
-                if (isCurrent) {
+                if (unavailable) stateDescription = COPYRIGHT_NOTICE
+                else if (isCurrent) {
                     selected = true
                     stateDescription = if (isPlaying) "正在播放" else "已暂停"
                 }
             }
-            .fluentSpaceKey(interaction, onClick = onClick)
-            .contextMenuInput(onMore)
-            .onGloballyPositioned { if (onMore != null && !showMoreButton) moreBounds = it.boundsInWindow() }
+            .fluentSpaceKey(interaction, onClick = activate)
+            .contextMenuInput(onMore, rowAnchor)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = "播放歌曲",
+                onClickLabel = if (unavailable) "查看不可播放原因" else "播放歌曲",
                 onLongClickLabel = if (onMore != null) "更多操作" else null,
-                onClick = onClick,
-                onLongClick = if (onMore != null) ({ onMore(moreBounds) }) else null,
+                onClick = activate,
+                onLongClick = if (onMore != null) ({ onMore(menuAnchor.bounds()) }) else null,
             )
             .padding(horizontal = (contentInset - 2.dp).coerceAtLeast(0.dp), vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -860,14 +923,15 @@ fun TrackRow(
             )
         }
         if (showCover) {
+            val side = if (compact) 40.dp else 48.dp
             Box(
                 modifier = Modifier
-                    .size(if (compact) 40.dp else 48.dp)
+                    .size(side)
                     .clip(ControlShape)
                     .background(colors.cardSecondary),
             ) {
-                CirrusImage(track.cover, track.name, Modifier.fillMaxSize(), ContentScale.Fit)
-                if (compact && (hovered || pressed)) {
+                ListArtwork(track.cover, track.name, side = side, listIndex = listIndex)
+                if (!unavailable && compact && (hovered || pressed)) {
                     Box(Modifier.fillMaxSize().background(Color(0x64000000)), contentAlignment = Alignment.Center) {
                         CirrusIcon(Glyphs.Play, size = 17.dp, tint = Color.White)
                     }
@@ -892,6 +956,7 @@ fun TrackRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (track.vip) VipBadge(onArtwork = inPlayer, muted = unavailable)
                         if (track.explicit) {
                             Spacer(Modifier.width(2.dp))
                             CirrusIcon(Glyphs.Explicit, size = if (compact) 13.dp else 16.dp, tint = tertiaryColor)
@@ -912,7 +977,7 @@ fun TrackRow(
                         }
                     }
                 }
-                if (!compact && (hovered || pressed)) {
+                if (!unavailable && !compact && (hovered || pressed)) {
                     // Visual affordance only. The row owns the single play command.
                     Box(
                         Modifier.size(32.dp).clip(ControlShape)
@@ -923,25 +988,11 @@ fun TrackRow(
                 }
             }
             if (!compact && showArtists) {
-                Text(
-                    text = track.links(TrackMetadata.Artists, onNavigate),
-                    color = secondaryColor,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(2f),
-                )
+                track.creditColumn(TrackMetadata.Artists, navigate, secondaryColor, Modifier.weight(2f))
             }
             if (!compact && showAlbum) {
-                Text(
-                    text = track.links(TrackMetadata.Album, onNavigate),
-                    color = secondaryColor,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(if (showArtists) 3f else 0.7f),
+                track.creditColumn(
+                    TrackMetadata.Album, navigate, secondaryColor, Modifier.weight(if (showArtists) 3f else 0.7f),
                 )
             }
         }
@@ -978,7 +1029,7 @@ fun TrackRow(
         }
         if (record == null && track.durationMs > 0) {
             Text(
-                text = dev.cirrus.port.data.formatDuration(track.durationMs),
+                text = remember(track.durationMs) { dev.cirrus.port.data.formatDuration(track.durationMs) },
                 color = secondaryColor,
                 fontSize = if (compact) 10.sp else 14.sp,
                 maxLines = 1,
@@ -989,8 +1040,8 @@ fun TrackRow(
         if (onMore != null && showMoreButton) {
             FluentIconButton(
                 glyph = Glyphs.MoreHorizontal,
-                onClick = { onMore(moreBounds) },
-                modifier = Modifier.onGloballyPositioned { moreBounds = it.boundsInWindow() },
+                onClick = { onMore(menuAnchor.bounds()) },
+                modifier = Modifier.onPlaced { menuAnchor.position = it },
                 buttonSize = if (compact) 26.dp else 32.dp,
                 glyphSize = 16.dp,
                 tint = secondaryColor,
@@ -1040,6 +1091,7 @@ fun PageHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(PageHeaderHeight)
+                .headerInput()
                 .background(colors.card),
         ) {
             AcrylicSurface(

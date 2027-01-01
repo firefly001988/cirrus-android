@@ -9,10 +9,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import dev.cirrus.port.CirrusViewModel
@@ -106,6 +108,97 @@ class PlayerLayoutTest {
             }
         }
     }
+    private fun checkQueueTransition(w: Int, h: Int, rtl: Boolean = false) {
+        val model = ui.runOnIdle { vm }
+        val initialMode = model.playerViewMode
+        val listener = model.playback.onTrackChanged
+        val next = sample.copy(id = 8078, name = "队列中的下一首")
+        val sign = if (rtl) -1f else 1f
+        fun lyrics() = ui.onNodeWithContentDescription("歌词字号").fetchSemanticsNode().positionInRoot
+        fun song() = ui.onNodeWithText(next.name, useUnmergedTree = true).fetchSemanticsNode().positionInRoot
+        fun switch(label: String) {
+            ui.onNodeWithContentDescription(label).performClick()
+            ui.mainClock.advanceTimeBy(80)
+            ui.waitForIdle()
+        }
+        try {
+            ui.runOnIdle {
+                model.playback.onTrackChanged = null
+                model.playback.queue.addAll(listOf(sample, next))
+                model.updatePlayerViewMode(PlayerViewMode.Lyrics)
+                ui.activity.setContent {
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val scale = minOf(constraints.maxWidth / w.toFloat(), constraints.maxHeight / h.toFloat())
+                        CompositionLocalProvider(
+                            LocalDensity provides Density(scale),
+                            LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                            LocalAdvancedEffects provides true,
+                            LocalDirectionalListMotion provides true,
+                        ) {
+                            Box(Modifier.size(w.dp, h.dp)) { PlayerScreen(model) }
+                        }
+                    }
+                }
+            }
+            ui.waitForIdle()
+            ui.mainClock.autoAdvance = false
+            val lyricsRest = lyrics()
+            switch("播放队列")
+            val exitingLyrics = lyrics()
+            val enteringSong = song()
+            if (!rtl) ui.captureDeviceFrame("queue-enter-$w-$h", "panels")
+            ui.mainClock.advanceTimeBy(500)
+            val songRest = song()
+            assertEquals("Queue rows must not rise independently of the pane", songRest.y, enteringSong.y, 1f)
+            assertTrue("Queue must enter from the end", (enteringSong.x - songRest.x) * sign > 1f)
+            assertTrue("Lyrics must exit towards the start", (lyricsRest.x - exitingLyrics.x) * sign > 1f)
+            switch("歌词")
+            val enteringLyrics = lyrics()
+            val exitingSong = song()
+            if (!rtl) ui.captureDeviceFrame("queue-exit-$w-$h", "panels")
+            assertEquals(songRest.y, exitingSong.y, 1f)
+            assertEquals(lyricsRest.y, enteringLyrics.y, 1f)
+            assertTrue("Queue must return towards the end", (exitingSong.x - songRest.x) * sign > 1f)
+            assertTrue("Lyrics must return from the start", (lyricsRest.x - enteringLyrics.x) * sign > 1f)
+            ui.mainClock.advanceTimeBy(500)
+            assertEquals(lyricsRest.x, lyrics().x, 1f)
+            ui.onNodeWithText(next.name).assertDoesNotExist()
+            if (!rtl) {
+                // The phone cover changes size and recentres its controls here.
+                // The list itself must still travel horizontally.
+                ui.onNodeWithContentDescription("封面").performClick()
+                ui.mainClock.advanceTimeBy(500)
+                val cover = ui.onNodeWithContentDescription("播放页专辑封面").fetchSemanticsNode().id
+                ui.onNodeWithContentDescription("播放队列").performClick()
+                ui.mainClock.advanceTimeBy(160)
+                val fromCover = song()
+                ui.mainClock.advanceTimeBy(400)
+                assertEquals("Opening queue from cover", song().y, fromCover.y, 2f)
+                assertTrue("Queue should slide in from the side", fromCover.x > song().x + 1f)
+                ui.onNodeWithContentDescription("封面").performClick()
+                ui.mainClock.advanceTimeBy(128)
+                assertEquals("Returning from queue to cover", songRest.y, song().y, 2f)
+                assertTrue("Queue should slide back out", song().x > songRest.x + 1f)
+                ui.mainClock.advanceTimeBy(500)
+                ui.onNodeWithText(next.name).assertDoesNotExist()
+                assertEquals(cover, ui.onNodeWithContentDescription("播放页专辑封面").fetchSemanticsNode().id)
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            ui.runOnUiThread {
+                model.updatePlayerViewMode(initialMode)
+                model.playback.queue.removeAll(listOf(sample, next))
+                model.playback.onTrackChanged = listener
+            }
+        }
+    }
+
+    @Test fun queueSlidesAsOnePaneOnTablet() = checkQueueTransition(1280, 760)
+    @Test fun queueSlidesAsOnePaneOnPhone() = checkQueueTransition(390, 840)
+    @Test fun queueStaysLevelOnTallPhone() = checkQueueTransition(430, 980)
+    @Test fun queueStaysLevelInShortWindow() = checkQueueTransition(360, 496)
+    @Test fun queueFollowsMirroredTabs() = checkQueueTransition(1280, 760, rtl = true)
+
     @Test fun smallPortrait() = checkLayout(320, 392)
     @Test fun shortLandscape() = checkLayout(568, 248)
     @Test fun wideLandscape() = checkLayout(786, 286)

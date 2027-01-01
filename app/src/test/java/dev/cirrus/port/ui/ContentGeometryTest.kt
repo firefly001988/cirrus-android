@@ -65,4 +65,12 @@ class ContentGeometryTest {
         assertEquals(listOf("Cloud Atlas", "Clouds", "White cloud"), searchSuggestions(" cloud ", history, hot))
         assertEquals(5, searchSuggestions("art", List(30) { "artist $it" }, emptyList()).size)
     }
+
+    @Test fun onlineCompletionsKeepServerOrderAndToleratePhoneticMatches() {
+        val local = listOf("Cloud Atlas", "cloud music")
+        val online = listOf("云音乐", " cloud ATLAS ", "Cloud Atlas", " ", "Clouds")
+        assertEquals(listOf("云音乐", "cloud ATLAS", "Clouds", "cloud music"), mergeSearchSuggestions(local, online))
+        assertEquals(local, mergeSearchSuggestions(local, emptyList()))
+        assertEquals(8, mergeSearchSuggestions(local, List(16) { "Match $it" }).size)
+    }
 }

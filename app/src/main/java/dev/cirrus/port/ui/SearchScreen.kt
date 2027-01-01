@@ -71,8 +71,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,12 +91,14 @@ import dev.cirrus.port.data.ArtistRef
 import dev.cirrus.port.data.HotSearch
 import dev.cirrus.port.data.PlaylistRef
 import dev.cirrus.port.data.Track
+import dev.cirrus.port.data.attempt
 import dev.cirrus.port.data.formatPlayCount
 import dev.cirrus.port.data.objects
 import dev.cirrus.port.data.parseAlbum
 import dev.cirrus.port.data.parseArtist
 import dev.cirrus.port.data.parsePlaylist
-import dev.cirrus.port.data.parseTrack
+import dev.cirrus.port.data.tracksWithPrivileges
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 internal enum class SearchCategory(val label: String, val type: Int) {
@@ -113,13 +119,14 @@ internal data class SearchData(
 @Composable
 internal fun SearchScreen(
     vm: CirrusViewModel,
+    suggest: suspend (String) -> List<String> = vm.api::getSearchSuggestions,
     loadHot: suspend () -> List<HotSearch> = { vm.api.getHotSearch() },
 ) {
     val colors = LocalCirrusColors.current
     val compact = LocalCompactLayout.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var history by remember {
         mutableStateOf(
             vm.prefs.getString("search_history", "").orEmpty()
@@ -137,8 +144,8 @@ internal fun SearchScreen(
     fun openResults(raw: String) {
         val keyword = raw.trim()
         if (keyword.isEmpty()) return
-        query = keyword
-        saveHistory((listOf(keyword) + history.filterNot { it == keyword }).take(12))
+        query = TextFieldValue(keyword, TextRange(keyword.length))
+        saveHistory((listOf(keyword) + history.filterNot { it.equals(keyword, ignoreCase = true) }).take(12))
         focusManager.clearFocus()
         keyboard?.hide()
         vm.push(Route.SearchResults(keyword))
@@ -168,7 +175,8 @@ internal fun SearchScreen(
                         letterSpacing = (-0.8).sp,
                     )
                     SearchField(
-                        query, suggestions = remember(query, history, hot) { searchSuggestions(query, history, hot) },
+                        query, local = remember(query.text, history, hot) { searchSuggestions(query.text, history, hot) },
+                        suggest = suggest,
                         onChange = { query = it }, onSubmit = ::openResults,
                     )
 
@@ -221,8 +229,7 @@ internal fun SearchScreen(
     }
 }
 
-/** Local completion uses the two sources already displayed on SearchView.
- * Typing does not trigger a request or put an unfinished query in the history. */
+/** Immediate, offline matches while the keyword request is pending. */
 internal fun searchSuggestions(query: String, history: List<String>, hot: List<HotSearch>): List<String> {
     val key = query.trim()
     if (key.isEmpty()) return emptyList()
@@ -233,12 +240,17 @@ internal fun searchSuggestions(query: String, history: List<String>, hot: List<H
         .take(5)
 }
 
+internal fun mergeSearchSuggestions(local: List<String>, online: List<String>): List<String> =
+    (online + local).asSequence().map { it.trim() }.filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }.take(8).toList()
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchField(
-    query: String,
-    suggestions: List<String>,
-    onChange: (String) -> Unit,
+    query: TextFieldValue,
+    local: List<String>,
+    suggest: suspend (String) -> List<String>,
+    onChange: (TextFieldValue) -> Unit,
     onSubmit: (String) -> Unit,
 ) {
     val colors = LocalCirrusColors.current
@@ -248,23 +260,36 @@ private fun SearchField(
     var focused by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
-    var dismissed by remember(query) { mutableStateOf(false) }
-    // Two different prefixes can produce exactly the same matches. Typing
-    // again always gives Enter back to the user's own text.
-    var choice by remember(query, suggestions) { mutableIntStateOf(-1) }
+    val keyword = query.text.trim()
+    var dismissed by remember(query.text) { mutableStateOf(false) }
+    var online by remember(keyword) { mutableStateOf<List<String>?>(null) }
+    // Previewing a row must neither issue another search nor replace the
+    // original selection. Freeze the choices while using the arrow keys.
+    var preview by remember(query.text) { mutableStateOf<List<String>?>(null) }
+    var choice by remember(query.text) { mutableIntStateOf(-1) }
+    val suggestions = preview ?: remember(local, online) { mergeSearchSuggestions(local, online.orEmpty()) }
+    val activeQuery = focused && !dismissed && keyword.isNotEmpty()
+    LaunchedEffect(keyword, activeQuery) {
+        if (!activeQuery || online != null) return@LaunchedEffect
+        delay(500)
+        online = attempt { suggest(keyword) }
+    }
     val view = LocalView.current
     val density = LocalDensity.current
     val visibleFrame = remember { Rect() }
-    var suggestionHeight by remember { mutableStateOf(248.dp) }
-    val open = focused && !dismissed && suggestions.isNotEmpty()
+    val rowHeight = maxOf(40.dp, with(density) { 20.sp.toDp() + 12.dp })
+    var visibleRows by remember { mutableIntStateOf(6) }
+    val suggestionHeight = (rowHeight + 2.dp) * visibleRows + 6.dp
+    val open = activeQuery && (suggestions.isNotEmpty() || online != null)
     fun dismiss() {
         choice = -1
+        preview = null
         dismissed = true
     }
     fun submit() {
         val selected = if (open) suggestions.getOrNull(choice) else null
         dismiss()
-        onSubmit(selected ?: query)
+        onSubmit(selected ?: query.text)
     }
     BackHandler(enabled = open, onBack = ::dismiss)
     val fill by animateColorAsState(
@@ -290,14 +315,26 @@ private fun SearchField(
     // the editor. Clearing keeps the caret in place and the IME ready for input.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val anchorWidth = maxWidth
+        val chosen = preview?.getOrNull(choice)
         BasicTextField(
-            value = query,
-            onValueChange = onChange,
+            value = chosen?.let { TextFieldValue(it, TextRange(it.length)) } ?: query,
+            onValueChange = {
+                // Some IMEs echo the preview with a new composing/selection
+                // range. Only a real edit should replace the typed prefix.
+                if (chosen == null || it.text != chosen) {
+                    choice = -1
+                    preview = null
+                    onChange(it)
+                }
+            },
             interactionSource = input,
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 .onFocusChanged {
                     if (it.isFocused && !focused) dismissed = false
-                    if (!it.isFocused) choice = -1
+                    if (!it.isFocused) {
+                        choice = -1
+                        preview = null
+                    }
                     focused = it.isFocused
                     TextInputState.focused = it.isFocused
                 }
@@ -305,11 +342,16 @@ private fun SearchField(
                     // The Android IME can leave less than a full list above or
                     // below the field. Reserve its bounds when positioning the popup.
                     view.getWindowVisibleDisplayFrame(visibleFrame)
-                    val y = coordinates.localToScreen(Offset.Zero).y
-                    val above = y - visibleFrame.top
-                    val below = visibleFrame.bottom - y - coordinates.size.height
-                    if (y.isFinite()) suggestionHeight = with(density) {
-                        (maxOf(above, below).toDp() - 12.dp).coerceIn(40.dp, 248.dp)
+                    val screenY = coordinates.localToScreen(Offset.Zero).y
+                    val windowY = coordinates.localToWindow(Offset.Zero).y
+                    val above = screenY - visibleFrame.top
+                    // Popup uses the visible frame's height and a window-relative
+                    // anchor. With edge-to-edge bars these differ from screen bounds.
+                    val below = minOf(visibleFrame.bottom - screenY, visibleFrame.height() - windowY) -
+                        coordinates.size.height
+                    if (screenY.isFinite() && windowY.isFinite()) visibleRows = with(density) {
+                        val space = if (below >= (rowHeight * 2 + 16.dp).toPx()) below else maxOf(above, below)
+                        ((space.toDp() - 14.dp) / (rowHeight + 2.dp)).toInt().coerceIn(1, 6)
                     }
                 }
                 .semantics {
@@ -337,12 +379,16 @@ private fun SearchField(
                             true
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_DOWN, AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                            if (open && event.action == AndroidKeyEvent.ACTION_DOWN) {
+                            val down = event.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN
+                            val navigate = suggestions.isNotEmpty() && (open || down && dismissed)
+                            if (navigate && event.action == AndroidKeyEvent.ACTION_DOWN) {
+                                dismissed = false
                                 choice = if (event.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN) {
                                     (choice + 1).coerceAtMost(suggestions.lastIndex)
                                 } else (choice - 1).coerceAtLeast(-1)
+                                preview = if (choice >= 0) suggestions else null
                             }
-                            open
+                            navigate
                         }
                         else -> false
                     }
@@ -361,26 +407,26 @@ private fun SearchField(
                             val h = if (focused) 2.dp.toPx() else 1.dp.toPx()
                             drawRect(underline, Offset(0f, size.height - h), Size(size.width, h))
                         }
-                        .padding(start = 12.dp, end = if (query.isEmpty()) 12.dp else 6.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 12.dp, end = if (query.text.isEmpty()) 12.dp else 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CirrusIcon(Glyphs.Search, size = 16.dp, tint = colors.textSecondary)
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) Text(
+                        if (query.text.isEmpty()) Text(
                             placeholder, color = colors.textTertiary,
                             style = type, fontSize = if (LocalCompactLayout.current) 13.sp else 16.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         editor()
                     }
-                    if (query.isNotEmpty()) {
+                    if (query.text.isNotEmpty()) {
                         Spacer(Modifier.width(4.dp))
                         FluentIconButton(
                             glyph = Glyphs.Dismiss, buttonSize = 32.dp, glyphSize = 14.dp,
                             description = "清除搜索内容",
                             onClick = {
-                                onChange("")
+                                onChange(TextFieldValue())
                                 focusRequester.requestFocus()
                                 keyboard?.show()
                             },
@@ -391,11 +437,19 @@ private fun SearchField(
         )
         AnchoredFlyout(open, ::dismiss, alignEnd = false, focusable = false) {
             MenuSurface(Modifier.width(anchorWidth)) {
+                val scroll = rememberScrollState()
+                LaunchedEffect(suggestions) { scroll.scrollTo(0) }
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = suggestionHeight)
-                        .verticalScroll(rememberScrollState()).padding(4.dp),
+                        .verticalScroll(scroll).padding(4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (suggestions.isEmpty() && online != null) {
+                        Text(
+                            "暂无搜索建议", color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
                     suggestions.forEachIndexed { index, value ->
                         val interaction = remember(value) { MutableInteractionSource() }
                         val active = index == choice
@@ -404,7 +458,7 @@ private fun SearchField(
                             if (active) visibility.bringIntoView()
                         }
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(ControlShape)
+                            Modifier.fillMaxWidth().heightIn(min = rowHeight).clip(ControlShape)
                                 .bringIntoViewRequester(visibility)
                                 .background(if (active) colors.accent.copy(alpha = .12f) else Color.Transparent)
                                 .then(if (active) Modifier.fluentFocusOutline(ControlShape, colors.isDark) else Modifier)
@@ -419,7 +473,16 @@ private fun SearchField(
                         ) {
                             CirrusIcon(Glyphs.Search, size = 16.dp, tint = if (active) colors.accent else colors.textSecondary)
                             Text(
-                                value, color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
+                                remember(value, keyword) {
+                                    buildAnnotatedString {
+                                        append(value)
+                                        val start = value.indexOf(keyword, ignoreCase = true)
+                                        if (start >= 0 && keyword.isNotEmpty()) {
+                                            addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), start, start + keyword.length)
+                                        }
+                                    }
+                                },
+                                color = colors.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -476,6 +539,7 @@ internal fun SearchResultsScreen(
                     }
                     MotionColumn(
                         state = list,
+                        trackCovers = if (category == SearchCategory.Songs) data.songs else emptyList(),
                         scrollAnchor = pageScrollAnchor(headerHeight),
                         modifier = Modifier.fillMaxSize().recordBackdrop(LocalPageBackdrop.current),
                         contentPadding = PaddingValues(
@@ -558,6 +622,7 @@ internal fun SearchResultsScreen(
         PageHeaderBar(
             title = "“$keyword”的搜索结果",
             parallaxY = parallax,
+            listState = list,
             loading = loader.state is LoadState.Loading,
             height = headerHeight,
             belowTitle = {
@@ -596,6 +661,7 @@ private fun SearchTrack(
         contentInset = SEARCH_DATA_INSET,
         track = track,
         index = if (showIndex) index + 1 else null,
+        listIndex = if (showIndex) index else 0,
         onClick = { vm.playTracks(songs, index, source) },
         onMore = { anchor -> vm.openTrackMenu(track, anchor) },
         isCurrent = vm.playback.currentTrackId == track.id,
@@ -607,8 +673,11 @@ private suspend fun loadSearch(vm: CirrusViewModel, keyword: String, category: S
     if (category == SearchCategory.General) {
         val json = vm.api.searchGeneral(keyword)
         val result = json.optJSONObject("result") ?: JSONObject()
+        val song = result.optJSONObject("song")
         return SearchData(
-            songs = result.optJSONObject("song")?.optJSONArray("songs").objects().mapNotNull { parseTrack(it) },
+            songs = song?.optJSONArray("songs").tracksWithPrivileges(
+                song?.optJSONArray("privileges") ?: result.optJSONArray("privileges") ?: json.optJSONArray("privileges"),
+            ),
             playlists = result.optJSONObject("playList")?.optJSONArray("playLists").objects().map { parsePlaylist(it) },
             albums = result.optJSONObject("album")?.optJSONArray("albums").objects().mapNotNull { parseAlbum(it) },
             artists = result.optJSONObject("artist")?.optJSONArray("artists").objects().mapNotNull { parseArtist(it) },
@@ -624,7 +693,9 @@ private suspend fun loadSearch(vm: CirrusViewModel, keyword: String, category: S
     val json = vm.api.search(keyword, category.type, limit = limit)
     val result = json.optJSONObject("result") ?: JSONObject()
     return when (category) {
-        SearchCategory.Songs -> SearchData(songs = result.optJSONArray("songs").objects().mapNotNull { parseTrack(it) })
+        SearchCategory.Songs -> SearchData(songs = result.optJSONArray("songs").tracksWithPrivileges(
+            result.optJSONArray("privileges") ?: json.optJSONArray("privileges"),
+        ))
         SearchCategory.Playlists -> SearchData(playlists = result.optJSONArray("playlists").objects().map { parsePlaylist(it) })
         SearchCategory.Albums -> SearchData(albums = result.optJSONArray("albums").objects().mapNotNull { parseAlbum(it) })
         SearchCategory.Artists -> SearchData(artists = result.optJSONArray("artists").objects().mapNotNull { parseArtist(it) })

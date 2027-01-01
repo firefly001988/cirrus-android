@@ -19,6 +19,7 @@ import dev.cirrus.port.captureDeviceFrame
 import dev.cirrus.port.data.LyricLine
 import dev.cirrus.port.data.LyricMode
 import dev.cirrus.port.data.parseAmllTtml
+import dev.cirrus.port.data.parseNeteaseLyrics
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -81,6 +82,28 @@ class LyricReadingTest {
         frame("ttml-romanization", 600)
         ui.onNodeWithContentDescription("風鈴\nfuurin").assertIsDisplayed().assertIsSelected().performClick()
         assertEquals(3125L, sought.last())
+    }
+
+    @Test fun sharedCaptionStaysSelectedAndSeeksToTheSameCueInBothTimingModes() {
+        val song = parseNeteaseLyrics(
+            "[00:04]Blue sky!\n[00:06]Wind\n[00:08]Cloud",
+            "[00:04]蓝天\n[00:06]风\n[00:08]云",
+            "[2000,800](2000,800,0)Blue\n[3000,850](3000,850,0)sky\n" +
+                "[4000,1800](4000,1800,0)Wind\n[6000,1800](6000,1800,0)Cloud",
+            trackDurationMs = 10_000,
+        )
+        mode = LyricMode.Translation
+        position = 2_100
+        render(song.linesFor(true, mode))
+        val caption = ui.onNodeWithContentDescription("Blue sky\n蓝天")
+        caption.assertIsDisplayed().assertIsSelected()
+        ui.runOnIdle { position = 3_400 }
+        caption.assertIsSelected().performClick()
+        render(song.linesFor(false, mode))
+        ui.onNodeWithContentDescription("Blue sky!\n蓝天").assertIsDisplayed().assertIsSelected().performClick()
+        assertEquals(listOf(2_000L, 2_000L), sought)
+        ui.runOnIdle { position = 4_200 }
+        ui.onNodeWithContentDescription("Wind\n风").assertIsSelected()
     }
 
     @Test fun documentStartsAtTheTopWithoutSeekActionsAndKeepsTheReadingPosition() {

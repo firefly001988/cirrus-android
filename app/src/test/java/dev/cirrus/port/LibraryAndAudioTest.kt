@@ -85,6 +85,8 @@ class LibraryAndAudioTest {
         val fallback = StreamInfo("lossless", "flac", 1_698_000)
         assertEquals("MP3 · 192 kbps", fallback.display("audio/mpeg", 192_000))
         assertEquals("无损 · FLAC · 756 kbps", fallback.display("audio/flac", 756_000))
+        assertEquals("无损 · FLAC · 1698 kbps", fallback.display("audio/raw", 2_116_800))
+        assertEquals("PCM", StreamInfo().display("audio/raw"))
         assertEquals("无损 · FLAC · 1698 kbps", fallback.display(null, -1))
     }
 }

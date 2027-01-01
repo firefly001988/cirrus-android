@@ -103,6 +103,16 @@ internal fun CollapsingReveal(
     slideFromY: Int = 0,
     slideFromX: Int = 0,
     content: @Composable () -> Unit,
+) = CollapsingReveal(visible, { collapseProgress }, modifier, slideFromY, slideFromX, content)
+
+@Composable
+internal fun CollapsingReveal(
+    visible: Boolean,
+    collapseProgress: () -> Float,
+    modifier: Modifier = Modifier,
+    slideFromY: Int = 0,
+    slideFromX: Int = 0,
+    content: @Composable () -> Unit,
 ) {
     val appear by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -112,11 +122,11 @@ internal fun CollapsingReveal(
         ),
         label = "collapsingReveal",
     )
-    val t = collapseProgress.coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .layout { measurable, constraints ->
                 val placeable = measurable.measure(constraints)
+                val t = collapseProgress().coerceIn(0f, 1f)
                 val height = (placeable.height * (1f - t)).roundToInt().coerceAtLeast(0)
                 layout(placeable.width, height) {
                     placeable.placeRelative(0, 0)

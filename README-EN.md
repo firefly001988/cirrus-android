@@ -50,7 +50,7 @@ Skip this step if Android Studio has already configured your SDK. For a command-
 #### Prerequisites
 
 - JDK 17
-- Android SDK Platform 34 and Build-Tools 34.0.0
+- Android SDK Platform 35 and Build-Tools 34.0.0
 
 The included Gradle Wrapper downloads the required Gradle version.
 

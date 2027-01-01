@@ -142,6 +142,7 @@ fun CirrusApp(vm: CirrusViewModel, onSystemBars: (Boolean, Boolean) -> Unit = { 
         LocalAdvancedEffects provides policy.advanced,
         LocalHighTextContrast provides policy.highTextContrast,
         LocalFluentTooltip provides tooltip,
+        LocalTrackNotice provides vm::showToast,
     ) {
         CirrusTheme(darkTheme = dark, displayFont = vm.displayFont) {
             NoticeWindow(vm) {
@@ -778,7 +779,9 @@ internal fun PlayerDock(
     val pointer = remember { MutableInteractionSource() }
     val over by surface.collectIsHoveredAsState()
     var scrubbing by remember(track.id) { mutableStateOf(false) }
-    val hovered = (over || scrubbing) && !blocked
+    val length = playback.durationMs.takeIf { it > 0 } ?: track.durationMs
+    var held by remember(track.id, length) { mutableStateOf<Long?>(null) }
+    val hovered = (over || scrubbing || held != null) && !blocked
     val hoverMs = if (hovered) MINI_HOVER_ENTER_MS else MINI_HOVER_EXIT_MS
     val hoverSpec = tween<Float>(hoverMs, easing = FLYOUT_EASING)
     val hoverProgress by animateFloatAsState(if (hovered) 1f else 0f, hoverSpec, label = "miniHover")
@@ -804,7 +807,9 @@ internal fun PlayerDock(
         transition.source = artwork
     }
     val interaction = if (blocked) Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
-        else Modifier.hoverable(surface)
+        else Modifier.hoverable(surface).holdToSeek(
+            track.id, length, { playback.positionMs }, { held = it }, playback::seekTo,
+        )
     AcrylicSurface(
         source = source,
         tintOverride = playerBarTint(colors.isDark),
@@ -821,6 +826,7 @@ internal fun PlayerDock(
                 progressColor = colors.accent,
                 mini = geometry,
                 interactive = hovered,
+                heldPosition = held,
                 onPreview = { scrubbing = it != null },
             )
             Row(
@@ -846,18 +852,22 @@ internal fun PlayerDock(
                 Column(
                     Modifier.weight(1f).dockCaption(transition, viewportWidth).padding(end = 4.dp),
                 ) {
-                    Text(
-                        text = track.name,
-                        color = colors.textPrimary,
-                        fontSize = if (compact) 13.sp else 14.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = track.name,
+                            color = colors.textPrimary,
+                            fontSize = if (compact) 13.sp else 14.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (track.vip) VipBadge()
+                    }
                     Spacer(Modifier.height(1.dp))
                     Text(
-                        text = track.artistsText,
+                        text = held?.let { "${mediaTime(it)} / ${mediaTime(length)}" } ?: track.artistsText,
                         color = colors.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 13.sp,

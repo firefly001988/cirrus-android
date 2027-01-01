@@ -1,9 +1,24 @@
 package dev.cirrus.port.ui
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.text.AnnotatedString
@@ -12,12 +27,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.cirrus.port.Route
 import dev.cirrus.port.data.AlbumRef
 import dev.cirrus.port.data.ArtistRef
 import dev.cirrus.port.data.Track
+import kotlinx.coroutines.launch
 
 /** Only the name is actionable. Separators and missing IDs never resolve to another performer. */
 private val nameLinkStyle = TextLinkStyles(
@@ -26,6 +44,78 @@ private val nameLinkStyle = TextLinkStyles(
     focusedStyle = SpanStyle(background = Color(0x28888888)),
     pressedStyle = SpanStyle(background = Color(0x40888888)),
 )
+
+/** A single name occupies its own column. A lazy indication avoids building
+ * a separate inline text layout, hit box and hover state for every link in
+ * every passing row. Multiple artists still need their individual text ranges. */
+private data object CreditIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): Modifier.Node = object : Modifier.Node(), DrawModifierNode {
+        private var fill = Color.Transparent
+
+        override fun onAttach() {
+            fill = Color.Transparent
+            coroutineScope.launch {
+                var pressed = false
+                var focused = false
+                var hovered = false
+                interactionSource.interactions.collect { change ->
+                    when (change) {
+                        is PressInteraction.Press -> pressed = true
+                        is PressInteraction.Release, is PressInteraction.Cancel -> pressed = false
+                        is FocusInteraction.Focus -> focused = true
+                        is FocusInteraction.Unfocus -> focused = false
+                        is HoverInteraction.Enter -> hovered = true
+                        is HoverInteraction.Exit -> hovered = false
+                    }
+                    val style = when {
+                        pressed -> nameLinkStyle.pressedStyle
+                        focused -> nameLinkStyle.focusedStyle
+                        hovered -> nameLinkStyle.hoveredStyle
+                        else -> null
+                    }
+                    fill = style?.background ?: Color.Transparent
+                    invalidateDraw()
+                }
+            }
+        }
+
+        override fun ContentDrawScope.draw() {
+            if (fill.alpha > 0f) drawRect(fill)
+            drawContent()
+        }
+    }
+}
+
+@Composable
+internal fun Track.creditColumn(
+    kind: TrackMetadata,
+    navigate: (Route) -> Unit,
+    color: Color,
+    modifier: Modifier,
+) {
+    val artist = if (kind == TrackMetadata.Artists) artists.singleOrNull() else null
+    val record = if (kind == TrackMetadata.Album) album else null
+    val name = artist?.name ?: record?.name
+    if (name.isNullOrBlank() || (artist?.id ?: record?.id ?: 0L) <= 0L) {
+        Text(
+            links(kind, navigate), modifier, color, fontSize = 14.sp, lineHeight = 20.sp,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    Text(
+        name, color = color, fontSize = 14.sp, lineHeight = 20.sp,
+        maxLines = 2, overflow = TextOverflow.Ellipsis,
+        modifier = modifier.wrapContentWidth(Alignment.Start).pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = null, indication = CreditIndication,
+                onClickLabel = if (artist != null) "查看歌手" else "查看专辑",
+            ) {
+                if (artist != null) navigate(Route.Artist(artist.id, artist))
+                else if (record != null) navigate(Route.Album(record.id, record))
+            },
+    )
+}
 
 private fun AnnotatedString.Builder.appendLink(
     name: String, tag: String, route: Route?, navigate: (Route) -> Unit,

@@ -2,10 +2,12 @@ package dev.cirrus.port
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,14 +18,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.emoji2.text.EmojiCompat
 import dev.cirrus.port.ui.CirrusApp
+
+/** Start AndroidX's existing background font lookup before the first text
+ * layout. A late EmojiCompat update invalidates even plain song labels. */
+internal fun startEmojiMetadataLoad() {
+    if (!EmojiCompat.isConfigured()) return
+    val emoji = EmojiCompat.get()
+    if (emoji.loadState == EmojiCompat.LOAD_STATE_DEFAULT) emoji.load()
+}
 
 class MainActivity : ComponentActivity() {
     private val vm: CirrusViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        vm.playback.connect()
+    }
+
+    override fun onStop() {
+        (application as CirrusApplication).playbackResume.checkpoint()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        startEmojiMetadataLoad()
+        // The player already controls icon contrast. Keep the navigation
+        // bar transparent on API 26–28 too, where AndroidX adds a scrim.
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT))
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false

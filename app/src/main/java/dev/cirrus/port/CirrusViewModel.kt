@@ -20,6 +20,7 @@ import dev.cirrus.port.data.AmllRepository
 import dev.cirrus.port.data.AlbumRef
 import dev.cirrus.port.data.ArtistRef
 import dev.cirrus.port.data.ListeningPeriod
+import dev.cirrus.port.data.LoadedLyrics
 import dev.cirrus.port.data.LyricLine
 import dev.cirrus.port.data.LyricLoader
 import dev.cirrus.port.data.LyricMode
@@ -163,6 +164,7 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     val api = NeteaseApi(prefs)
     val playback = PlaybackManager(app)
     internal val audio = (app as CirrusApplication).playbackAudio
+    internal val playbackResume = (app as CirrusApplication).playbackResume
 
     var isLoggedIn by mutableStateOf(api.loggedIn)
         private set
@@ -191,8 +193,7 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Where the current queue was started from (shown in the queue pane and the player's "…" menu). */
-    var playbackSource by mutableStateOf<PlaybackSource?>(null)
-        private set
+    val playbackSource: PlaybackSource? get() = playback.source
 
     internal var playlistLibrary by mutableStateOf(PlaylistLibrary())
         private set
@@ -248,10 +249,11 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     var lyricsFontSize by mutableIntStateOf(prefs.getInt("lyrics_font_size", 32).coerceIn(MIN_LYRICS_FONT, MAX_LYRICS_FONT))
         private set
 
-    var lyrics by mutableStateOf<List<LyricLine>>(emptyList())
+    var autoAdaptLyricTiming by mutableStateOf(prefs.getBoolean("auto_adapt_lyric_timing", true))
         private set
-    var lyricsSource by mutableStateOf<LyricSource?>(null)
-        private set
+    private var loadedLyrics by mutableStateOf<LoadedLyrics?>(null)
+    val lyrics: List<LyricLine> get() = loadedLyrics?.linesFor(autoAdaptLyricTiming, lyricMode).orEmpty()
+    val lyricsSource: LyricSource? get() = loadedLyrics?.source
     var lyricsTrackId by mutableStateOf<Long?>(null)
         private set
     var lyricsLoading by mutableStateOf(false)
@@ -270,7 +272,7 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     )
         private set
     private val lyricLoader = LyricLoader(
-        netease = api::getLyrics,
+        netease = api::getLyricVersions,
         amll = { id, duration -> amll.get(id, duration, amllMirror ?: fastestAmllMirror) },
     )
     var lyricStyle by mutableStateOf(
@@ -286,8 +288,8 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     init {
         playback.directSwitch = directSwitch
         playback.onMessage = { showToast(it) }
+        viewModelScope.launch { audio.restarts.collect { showToast("音频输出中断，正在从原位置恢复播放") } }
         playback.onTrackChanged = { loadLyrics(it) }
-        playback.connect()
         viewModelScope.launch {
             while (isActive) {
                 playback.tick()
@@ -332,13 +334,7 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0, source: PlaybackSource? = null) {
-        val playable = tracks.filter { it.id > 0 }
-        if (playable.isEmpty()) {
-            showToast("没有可播放的歌曲")
-            return
-        }
-        playbackSource = source
-        playback.playTracks(playable, startIndex.coerceIn(playable.indices))
+        playback.playTracks(tracks, startIndex, source)
     }
 
     fun openTrackMenu(track: Track, anchor: Rect, fromPlayer: Boolean = false) {
@@ -623,6 +619,11 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("lyric_style", value.name).apply()
     }
 
+    fun updateAutoAdaptLyricTiming(value: Boolean) {
+        autoAdaptLyricTiming = value
+        prefs.edit().putBoolean("auto_adapt_lyric_timing", value).apply()
+    }
+
     internal fun updateAmllMirrors(
         mirrors: List<AmllMirror>,
         selected: String,
@@ -730,17 +731,15 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
         lyricsJob?.cancel()
         lyricsFailed = false
         if (trackId <= 0) {
-            lyrics = emptyList()
+            loadedLyrics = null
             lyricsTrackId = null
-            lyricsSource = null
             lyricsLoading = false
             return
         }
         lyricsJob = viewModelScope.launch {
             lyricsLoading = true
             if (lyricsTrackId != trackId) {
-                lyrics = emptyList()
-                lyricsSource = null
+                loadedLyrics = null
             }
             lyricsTrackId = trackId
             try {
@@ -748,15 +747,13 @@ class CirrusViewModel(app: Application) : AndroidViewModel(app) {
                     ?: playback.durationMs
                 val loaded = lyricLoader.load(trackId, duration, preferAmll)
                 if (isActive && playback.currentTrackId == trackId) {
-                    lyricsSource = loaded?.source
-                    lyrics = loaded?.lines.orEmpty()
+                    loadedLyrics = loaded
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 if (isActive && playback.currentTrackId == trackId) {
-                    lyrics = emptyList()
-                    lyricsSource = null
+                    loadedLyrics = null
                     lyricsFailed = true
                     showToast(e.message ?: "歌词加载失败")
                 }

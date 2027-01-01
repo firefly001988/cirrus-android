@@ -61,17 +61,23 @@ class ConnectedMotionTest {
         }
     }
 
-    @Test fun systemCornersArePhysicalAndAreReachedContinuously() {
+    @Test fun systemCornersGuideTheMovingFrameButNeverClipFullscreen() {
         val screen = PlayerCorners(88f, 90f, 52f, 0f)
         assertEquals(screen, resolvePlayerCorners(screen, 16f, false))
         assertEquals(PlayerCorners.uniform(16f), resolvePlayerCorners(null, 16f, false))
         assertEquals(PlayerCorners.uniform(16f), resolvePlayerCorners(PlayerCorners.Square, 16f, false))
         assertEquals(PlayerCorners.Square, resolvePlayerCorners(null, 16f, true))
         assertEquals(PlayerCorners.uniform(16f), revealCorners(0f, 2f, screen))
-        assertEquals(screen, revealCorners(1f, 2f, screen))
-        val almost = revealCorners(.9999f, 2f, screen)
-        assertEquals(screen.topLeft, almost.topLeft, .05f)
-        assertEquals(screen.bottomRight, almost.bottomRight, .05f)
+        val moving = revealCorners(.8f, 2f, screen)
+        assertTrue(moving.topRight > moving.topLeft)
+        assertTrue(moving.topLeft > moving.bottomRight && moving.bottomRight > moving.bottomLeft)
+        for (target in listOf(screen, PlayerCorners.uniform(16f), PlayerCorners.uniform(600f), PlayerCorners.Square)) {
+            val almost = revealCorners(.9999f, 2f, target)
+            assertEquals(0f, almost.topLeft, .05f)
+            assertEquals(0f, almost.bottomRight, .05f)
+            assertEquals(PlayerCorners.Square, revealCorners(1f, 2f, target))
+            assertEquals(PlayerCorners.Square, revealCorners(1.1f, 2f, target))
+        }
         assertEquals(PlayerCorners(40f, 40f, 40f, 0f), screen.fit(Size(80f, 200f)))
         for (index in 0..100) {
             val t = index / 100f

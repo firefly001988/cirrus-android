@@ -229,8 +229,15 @@ class PlayerConnectionTest {
         val ambient = model.dynamicBackground
         // The static material is nearly black. Sample a clear area of the
         // lyrics pane, away from both the travelling artwork and the text.
-        fun sample(): Float {
+        fun sample(fullscreen: Boolean): Float {
             val pixels = ui.onRoot().captureToImage().toPixelMap()
+            if (fullscreen) {
+                // The background extends behind the system bars. The light settings
+                // page must not show through any of the four physical corners.
+                for (x in listOf(0, pixels.width - 1)) for (y in listOf(0, pixels.height - 1)) {
+                    assertTrue("settings visible at ($x, $y)", pixels[x, y].green < .35f)
+                }
+            }
             val x = (pixels.width * .87f).toInt()
             val y = (pixels.height * .71f).toInt()
             return (-4..4).map { pixels[x + it, y].green }.average().toFloat()
@@ -244,7 +251,7 @@ class PlayerConnectionTest {
                     val label = if (opening) "darken" else "lighten"
                     ui.captureDeviceFrame("$label-$i", "connection")
                 }
-                sample()
+                sample(fullscreen = opening && i == 13)
             }
             val ordered = if (opening) values else values.reversed()
             assertTrue("Both endpoints $ordered", ordered.first() > .85f && ordered.last() < .16f)

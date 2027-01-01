@@ -28,7 +28,7 @@ internal fun smoothReveal(value: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-/** The moving part of the radius, before the window's physical corners take over. */
+/** Round the moving dock, then flatten its outline as it reaches the window. */
 internal fun revealRadiusDp(expansion: Float): Float {
     val t = expansion.coerceIn(0f, 1f)
     return (1f - t) * (8f + 64f * t)
@@ -39,9 +39,13 @@ internal fun revealRadiusDp(expansion: Float): Float {
 internal fun miniHandoff(progress: Float): Float =
     smoothReveal((sqrt(progress.coerceIn(0f, 1f)) - .08f) / .68f)
 
+// Insets can overstate the display radius or describe a different window.
+// Ease out the extra rounding in the final fifth of the travel in either direction.
+private fun cornerWeight(expansion: Float) = smoothReveal((1f - expansion) / .2f)
+
 internal fun revealCorners(expansion: Float, density: Float, target: PlayerCorners): PlayerCorners {
     val base = revealRadiusDp(expansion) * density
-    val screen = smoothReveal((expansion - .45f) / .55f)
+    val screen = smoothReveal((expansion - .45f) / .55f) * cornerWeight(expansion)
     return target.map { base + it * screen }
 }
 
@@ -86,12 +90,20 @@ internal fun Modifier.playerReveal(
     keepDock: Boolean = false,
 ): Modifier = graphicsLayer {
     val p = motion.progress.value
-    if (!motion.connected) translationY = size.height * (1f - p)
+    if (!motion.connected) {
+        // Match the connected reveal's pixel-aligned endpoint. A fractional
+        // translation here can still expose part of the top row of pixels.
+        val offset = size.height * (1f - p)
+        translationY = if (offset < .5f) 0f else offset
+    }
     if (p <= 0f && !keepDock) alpha = 0f
     if (motion.connected && p > 0f && p < 1f) compositingStrategy = CompositingStrategy.Offscreen
-    if (p >= 1f || !motion.connected) {
-        shape = corners
-        clip = corners != PlayerCorners.Square
+    // At rest Android owns the visible display boundary. Drawing the whole
+    // rectangular surface also covers square, split and resized windows.
+    clip = !motion.connected && translationY > 0f && corners != PlayerCorners.Square
+    if (clip) {
+        val weight = cornerWeight(p)
+        shape = if (weight == 1f) corners else corners.map { it * weight }
     }
 }.drawWithCache {
     fun opacity(fraction: Float) = Color.White.copy(alpha = smoothReveal(fraction))
@@ -132,13 +144,18 @@ internal fun Modifier.playerReveal(
         val top = round(window.top)
         val right = round(window.right)
         val bottom = round(window.bottom)
+        // Pixel rounding can finish the expansion before the animation clock.
+        // Do not leave a one-pixel feather around an already full window.
+        if (left <= 0f && top <= 0f && right >= size.width && bottom >= size.height) {
+            drawContent()
+            return@onDrawWithContent
+        }
         val w = right - left
         val h = bottom - top
         val expansion = windowExpansion(p)
         val (tl, tr, br, bl) = revealCorners(expansion, density, corners)
             .fit(Size(w, h)).map { round(it) }
-        // A feathered silhouette settles into the physical clip at full size.
-        // Taper at the bar as well so its 1 dp border never pops into view.
+        // Taper at the bar so its 1 dp border never pops into view.
         val fade = playerEdgeWidth(expansion, density)
         clipRect(left, top, right, bottom) {
             this@onDrawWithContent.drawContent()

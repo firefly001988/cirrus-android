@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +55,9 @@ import kotlin.math.roundToInt
  * while drawing a visible bar, never by the list's composition. */
 internal val LocalScrollBarPlayer = staticCompositionLocalOf<PlayerTransition?> { null }
 
-private val LocalScrollBarHover = staticCompositionLocalOf<State<Boolean>?> { null }
+// The backing list can change when entering or clearing a filter. Only the
+// currently hovered controls need to observe the new rail, not every row.
+private val LocalScrollBarHover = compositionLocalOf<State<Boolean>?> { null }
 
 /** Crossing the edge rail must not expose a play action on the row underneath. */
 @Composable
@@ -493,17 +496,22 @@ internal fun WithScrollIndicator(
     val parent = LocalScrollBarHover.current
     val hovering = remember(parent, bar) { derivedStateOf { bar.hover || bar.pressed || parent?.value == true } }
     val host = if (player == null) modifier else modifier.onPlaced { bar.coordinates = it }
-    val overlay = host.pointerInput(bar) {
+    val artwork = LocalTrackScroll.current
+    val overlay = host.pointerInput(bar, artwork) {
         coroutineScope {
             val scope = this
             try {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (artwork != null && (event.type == PointerEventType.Press || event.type == PointerEventType.Release)) {
+                            artwork.touching = event.changes.any { it.pressed && it.type != PointerType.Mouse }
+                        }
                         bar.pointer(event, Size(size.width.toFloat(), size.height.toFloat()), scope)
                     }
                 }
             } finally {
+                artwork?.touching = false
                 bar.hover = false
                 bar.release()
             }

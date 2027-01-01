@@ -10,7 +10,10 @@ internal data class StreamInfo(
     val bitsPerSecond: Int = 0,
 ) {
     fun display(selectedMime: String? = null, averageBitrate: Int = 0): String {
-        val encoding = codecLabel(selectedMime) ?: codecLabel(codec)
+        // The libFLAC extractor hands decoded PCM to the renderer. That
+        // bitrate describes the output samples, not the compressed file.
+        val decodedFlac = selectedMime == "audio/raw" && codecLabel(codec) == "FLAC"
+        val encoding = if (decodedFlac) "FLAC" else codecLabel(selectedMime) ?: codecLabel(codec)
         val lossy = encoding in setOf("MP3", "AAC", "OPUS", "VORBIS")
         val quality = when (level.trim().lowercase(Locale.ROOT)) {
             "standard" -> "标准"
@@ -23,7 +26,7 @@ internal data class StreamInfo(
             "dolby" -> "杜比音效"
             else -> null
         }
-        val rate = averageBitrate.takeIf { it > 0 } ?: bitsPerSecond
+        val rate = averageBitrate.takeIf { !decodedFlac && it > 0 } ?: bitsPerSecond
         return listOfNotNull(quality, encoding, rate.takeIf { it >= 1000 }?.let {
             "${(it / 1000.0).roundToInt()} kbps"
         }).joinToString(" · ")
@@ -48,4 +51,10 @@ private fun codecLabel(raw: String?): String? = when (
     else -> null
 }
 
-internal class ResolvedAudio(val url: String, val info: StreamInfo)
+internal class ResolvedAudio(
+    val url: String,
+    val info: StreamInfo,
+    val lifetimeSeconds: Long = 0,
+    val fileId: String? = null,
+    val sizeBytes: Long = 0,
+)

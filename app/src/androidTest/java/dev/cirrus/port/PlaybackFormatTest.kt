@@ -22,6 +22,17 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
+/** A local mono PCM fixture containing only zero samples. */
+internal fun silentWav(directory: File, hz: Int = 8000, seconds: Int = 1): File {
+    val bytes = 2 * hz * seconds
+    val wav = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray()); putInt(bytes + 36); put("WAVEfmt ".toByteArray())
+        putInt(16); putShort(1); putShort(1); putInt(hz); putInt(2 * hz)
+        putShort(2); putShort(16); put("data".toByteArray()); putInt(bytes)
+    }
+    return File.createTempFile("stream-format-", ".wav", directory).apply { writeBytes(wav.array()) }
+}
+
 class PlaybackFormatTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
@@ -35,24 +46,13 @@ class PlaybackFormatTest {
         assertTrue(groupPlaylists(42, listOf(parsed)).editable.isEmpty())
     }
 
-    /** A valid mono PCM file containing only zero samples. No audio URL or play command. */
-    private fun silence(directory: File, hz: Int): File {
-        val bytes = 2 * hz
-        val wav = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()); putInt(bytes + 36); put("WAVEfmt ".toByteArray())
-            putInt(16); putShort(1); putShort(1); putInt(hz); putInt(bytes)
-            putShort(2); putShort(16); put("data".toByteArray()); putInt(bytes)
-        }
-        return File.createTempFile("stream-format-", ".wav", directory).apply { writeBytes(wav.array()) }
-    }
-
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun preparedLocalStreamsPublishOnlyTheirOwnMetadata() {
         val model = ui.runOnIdle { ViewModelProvider(ui.activity)[CirrusViewModel::class.java] }
         val playback = model.playback
         ui.waitUntil(12_000) { playback.connected }
         val app = ui.activity.applicationContext
-        val files = listOf(silence(app.cacheDir, 8000), silence(app.cacheDir, 16000))
+        val files = listOf(silentWav(app.cacheDir, 8000), silentWav(app.cacheDir, 16000))
         val controller = ui.runOnIdle {
             MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java)))
                 .buildAsync()

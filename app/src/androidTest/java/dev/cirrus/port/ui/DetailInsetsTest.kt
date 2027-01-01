@@ -41,7 +41,7 @@ class DetailInsetsTest {
                 CirrusTheme {
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         Box(Modifier.fillMaxSize().background(Color.Red).testTag("viewport")) {
-                            DetailScrollLayout(header = { _, _, _ -> }) {
+                            DetailScrollLayout(header = { _, _, _, _ -> }) {
                                 items(120) {
                                     Box(Modifier.fillMaxWidth().height(60.dp).background(Color.Blue))
                                 }
@@ -69,7 +69,7 @@ class DetailInsetsTest {
             ui.activity.setContent {
                 CirrusTheme {
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        DetailScrollLayout(header = { _, _, _ -> }) {
+                        DetailScrollLayout(header = { _, _, _, _ -> }) {
                             items(300) { i ->
                                 TrackRow(
                                     onNavigate = {},

@@ -2,10 +2,12 @@ package dev.cirrus.port.player
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -25,7 +27,10 @@ import java.io.IOException
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private val formatPublisher = StreamInfoPublisher()
+    private val output = OutputProgress()
+    private var recovery: PlaybackRecovery? = null
     private val audio get() = (application as CirrusApplication).playbackAudio
+    private val resume get() = (application as CirrusApplication).playbackResume
 
     override fun onCreate() {
         super.onCreate()
@@ -38,21 +43,21 @@ class PlaybackService : MediaSessionService() {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
         val base = DefaultDataSource.Factory(this, http)
-        val resolving = ResolvingDataSource.Factory(base) { dataSpec ->
-            if (dataSpec.uri.scheme == "cirrus") {
-                val trackId = dataSpec.uri.lastPathSegment?.toLongOrNull()
-                    ?: throw IOException("无效的曲目")
-                val stream = api.resolveAudioBlocking(trackId)
-                formatPublisher.resolved(trackId, stream?.info)
-                if (stream == null) throw IOException("无法获取播放地址，可能需要登录或受版权限制")
-                dataSpec.withUri(stream.url.toUri())
-            } else {
-                dataSpec
+        val resolving = DataSource.Factory {
+            val stream = PlaybackStream(api::resolveAudioBlocking, SystemClock::elapsedRealtime)
+            ResolvingDataSource(base.createDataSource()) { spec ->
+                if (spec.uri.scheme != "cirrus") return@ResolvingDataSource spec
+                val id = spec.uri.lastPathSegment?.toLongOrNull() ?: throw IOException("无效的曲目")
+                val audio = stream.open(id, spec.position)
+                formatPublisher.resolved(id, audio.info)
+                spec.withUri(audio.url.toUri())
             }
         }
 
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolving))
+        val renderers = PlaybackRenderers(this, audio, output)
+        val extractors = PlaybackExtractors()
+        val player = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(resolving, extractors))
             .build()
         player.setAudioAttributes(
             AudioAttributes.Builder()
@@ -64,13 +69,18 @@ class PlaybackService : MediaSessionService() {
         player.setHandleAudioBecomingNoisy(true)
         player.setWakeMode(C.WAKE_MODE_LOCAL)
         audio.attach(player)
+        recovery = PlaybackRecovery(player, renderers, output, extractors) {
+            audio.restarts.tryEmit(Unit)
+        }.also { it.attach() }
 
         mediaSession = MediaSession.Builder(this, player).build().also(formatPublisher::attach)
+        resume.attach(player)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        resume.checkpoint()
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -78,6 +88,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        recovery?.release()
+        recovery = null
+        resume.detach()
+        (application as CirrusApplication).sessionQueue = null
         audio.detach()
         formatPublisher.release()
         mediaSession?.let { session ->

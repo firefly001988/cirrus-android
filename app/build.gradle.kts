@@ -8,15 +8,15 @@ plugins {
 
 android {
     namespace = "dev.cirrus.port"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "dev.cirrus.port"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26 // Android 8.0
         targetSdk = 34
-        versionCode = 49
-        versionName = "1.21.0"
+        versionCode = 50
+        versionName = "1.21.1"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -79,6 +79,7 @@ dependencies {
     implementation(composeBom)
     androidTestImplementation(composeBom)
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.emoji2:emoji2:1.3.0")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
@@ -92,9 +93,14 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("io.coil-kt:coil-compose:2.6.0")
     implementation("io.coil-kt:coil-gif:2.6.0")
+    // Already shipped by Coil 2.6. Use the same lifecycle-aware painter for decoded GIFs.
+    implementation("com.google.accompanist:accompanist-drawablepainter:0.32.0")
     implementation("androidx.media3:media3-exoplayer:1.3.1")
     implementation("androidx.media3:media3-session:1.3.1")
     implementation("androidx.media3:media3-common:1.3.1")
+    // DefaultExtractorsFactory detects libFLAC automatically. Exclude the
+    // forked player and session which duplicate AndroidX's classes.
+    implementation("com.tidal.androidx.media3:media3-flac:1.5.0.1") { isTransitive = false }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
 

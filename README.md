@@ -50,7 +50,7 @@ Android 版基于 Kotlin、Jetpack Compose 和 Media3，延续了 Windows 版的
 #### 前置要求
 
 - JDK 17
-- Android SDK Platform 34 和 Build-Tools 34.0.0
+- Android SDK Platform 35 和 Build-Tools 34.0.0
 
 项目自带 Gradle Wrapper，无需单独安装 Gradle。
 

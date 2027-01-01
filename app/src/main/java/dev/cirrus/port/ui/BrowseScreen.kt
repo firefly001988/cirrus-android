@@ -208,6 +208,7 @@ internal fun BrowseContent(vm: CirrusViewModel, data: BrowseData, list: LazyList
                     // top-to-bottom per column, then scroll horizontally.
                     HorizontalWrapRow(
                         items = data.playlists,
+                        coverUrl = { it.coverUrl },
                         rows = 2,
                         cardWidth = 200.dp,
                     ) { playlist ->
@@ -260,6 +261,7 @@ internal fun BrowseContent(vm: CirrusViewModel, data: BrowseData, list: LazyList
                     // NavigatiableDisplayCard Width="200" Margin="8" -> single horizontally
                     // scrolling row of 200 dp album cards.
                     MotionRow(
+                        posters = posterFeed(data.newAlbums, 200.dp) { it.coverUrl },
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -307,6 +309,7 @@ internal fun BrowseContent(vm: CirrusViewModel, data: BrowseData, list: LazyList
                     // TopArtistsPanel: ItemsStackPanel Orientation="Horizontal", Item Padding=4,
                     // CircleNavigationDisplayCardStyle Width="128" CornerRadius="60".
                     MotionRow(
+                        posters = posterFeed(data.artists, 112.dp) { it.avatarUrl },
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(data.artists.size) { index ->

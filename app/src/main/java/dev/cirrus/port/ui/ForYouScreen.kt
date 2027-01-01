@@ -137,6 +137,7 @@ private fun ForYouContent(vm: CirrusViewModel, data: ForYouData, list: LazyListS
                     // NavigatiableDisplayCard Width=200 Margin=8 -> two horizontal rows.
                     HorizontalWrapRow(
                         items = data.playlists,
+                        coverUrl = { it.coverUrl },
                         rows = 2,
                         cardWidth = 200.dp,
                     ) { playlist ->
@@ -160,6 +161,7 @@ private fun ForYouContent(vm: CirrusViewModel, data: ForYouData, list: LazyListS
                     // Margin="-8", NavigatiableDisplayCard Width=200 Margin=8, single/album badge top-left.
                     HorizontalWrapRow(
                         items = releases,
+                        coverUrl = { it.album.coverUrl },
                         rows = 2,
                         cardWidth = 200.dp,
                     ) { release ->

@@ -83,6 +83,7 @@ internal fun TrackCollection(
     val leadingSpace = contentTop + 8.dp
     MotionColumn(
         state = list,
+        trackCovers = tracks, firstTrackSlot = 1,
         scrollAnchor = pageScrollAnchor(PAGE_HEADER_HEIGHT + contentTop - PAGE_CONTENT_TOP, leadingItem = leadingSpace),
         modifier = Modifier.fillMaxSize().padding(horizontal = PAGE_CONTENT_HORIZONTAL)
             .recordBackdrop(LocalPageBackdrop.current)
@@ -106,7 +107,7 @@ internal fun TrackCollection(
         item("top") { Spacer(Modifier.height(leadingSpace)) }
         itemsIndexed(tracks, key = { index, track -> "track-$index-${track.id}" }) { index, track ->
             TrackRow(
-                track = track, index = index + 1, onNavigate = vm::push,
+                track = track, index = index + 1, listIndex = index + 1, onNavigate = vm::push,
                 onClick = { onPlay(tracks, index, source) },
                 showArtists = records != null, record = records?.get(index),
                 onMore = { anchor -> vm.openTrackMenu(track, anchor) },
@@ -162,11 +163,13 @@ fun <T> HorizontalWrapRow(
     modifier: Modifier = Modifier,
     horizontalGap: Dp = 16.dp,
     verticalGap: Dp = 16.dp,
+    coverUrl: ((T) -> String)? = null,
     card: @Composable (T) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val columnWidth = minOf(cardWidth, maxWidth)
         MotionRow(
+            posters = coverUrl?.let { posterFeed(items, columnWidth, rows.coerceAtLeast(1), url = it) },
             horizontalArrangement = Arrangement.spacedBy(horizontalGap),
         ) {
             itemsIndexed(items.chunked(rows.coerceAtLeast(1))) { _, column ->
@@ -203,6 +206,7 @@ fun HorizontalTrackGrid(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val columnWidth = minOf(itemWidth, (maxWidth - 8.dp).coerceAtLeast(1.dp))
         MotionRow(
+            trackCovers = tracks, rowsPerColumn = rowsPerColumn,
             contentPadding = PaddingValues(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -216,6 +220,7 @@ fun HorizontalTrackGrid(
                             // the secondary line is TrackSourceConverter: "Artists · Album".
                             TrackRow(
                                 track = track,
+                                listIndex = col,
                                 metadata = metadata,
                                 onNavigate = onNavigate,
                                 showAlbum = false,

@@ -8,9 +8,11 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -23,14 +25,38 @@ import dev.cirrus.port.data.LyricFragment
 import dev.cirrus.port.data.LyricStyle
 import kotlin.math.ceil
 
+/** Selection paths end at the advance, not the ink. A descender such as an
+ * italic j can reach back into the previous word's trailing space. Divide that
+ * space between neighbours on the same visual line before moving either one. */
+internal fun TextLayoutResult.leadingGap(offset: Int): Rect? {
+    val text = layoutInput.text
+    if (offset !in 1 until text.length || !text[offset - 1].isWhitespace() || text[offset].isWhitespace()) return null
+    if (getLineForOffset(offset - 1) != getLineForOffset(offset)) return null
+    val gap = getBoundingBox(offset - 1)
+    val next = getBoundingBox(offset)
+    if (gap.width <= 0f) return null
+    return when {
+        kotlin.math.abs(next.left - gap.right) < 1f -> gap.copy(left = gap.center.x)
+        kotlin.math.abs(next.right - gap.left) < 1f -> gap.copy(right = gap.center.x)
+        else -> null
+    }
+}
+
+internal fun TextLayoutResult.inkSelection(start: Int, end: Int): Path {
+    var path = getPathForRange(start, end)
+    leadingGap(start)?.let { path = Path.combine(PathOperation.Union, path, Path().apply { addRect(it) }) }
+    leadingGap(end)?.let { path = Path.combine(PathOperation.Difference, path, Path().apply { addRect(it) }) }
+    return path
+}
+
 /** Clip the original shaped paragraph, preserving its wrapping, bidi order,
  * kerning and ligatures. No text measurement in the frame loop. */
 private class GroupShape(val group: SungGroup, private val layout: TextLayoutResult) {
-    val before = if (group.start > 0) layout.getPathForRange(0, group.start) else null
+    val before = if (group.start > 0) layout.inkSelection(0, group.start) else null
     val after = if (group.end < layout.layoutInput.text.length) {
-        layout.getPathForRange(group.end, layout.layoutInput.text.length)
+        layout.inkSelection(group.end, layout.layoutInput.text.length)
     } else null
-    val units = group.units.map { layout.getPathForRange(it.start, it.end) }
+    val units = group.units.map { layout.inkSelection(it.start, it.end) }
     val centers = FloatArray(group.units.size) { i ->
         val line = layout.getLineForOffset(group.units[i].start)
         (layout.getLineTop(line) + layout.getLineBottom(line)) * .5f
@@ -68,8 +94,8 @@ private class GroupShape(val group: SungGroup, private val layout: TextLayoutRes
         if (index != next) {
             index = next
             val unit = group.units[index]
-            completed = if (index == 0) null else layout.getPathForRange(group.start, unit.start)
-            pending = if (index == units.lastIndex) null else layout.getPathForRange(unit.end, group.end)
+            completed = if (index == 0) null else layout.inkSelection(group.start, unit.start)
+            pending = if (index == units.lastIndex) null else layout.inkSelection(unit.end, group.end)
             sweep = when {
                 unit.sweep.isNotEmpty() -> LyricSweep(layout, unit.sweep)
                 // Classic keeps the sweep on a fixed baseline.

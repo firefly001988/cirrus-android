@@ -5,11 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -65,37 +67,86 @@ class PlayerRevealTest {
         }
     }
 
-    @Test fun cornerMaskSurvivesTheLastFrameAndRetracesOnReverse() {
+    private fun assertFullCoverage(pixels: PixelMap, label: String) {
+        val right = pixels.width - 1
+        val bottom = pixels.height - 1
+        for (x in 0..right) {
+            assertTrue("$label leaks at x=$x", pixels[x, 0].red > .98f && pixels[x, bottom].red > .98f)
+        }
+        for (y in 0..bottom) {
+            assertTrue("$label leaks at y=$y", pixels[0, y].red > .98f && pixels[right, y].red > .98f)
+        }
+    }
+
+    @Test fun fullscreenCoversTheWindowEvenWithIncorrectOrChangingCornerInsets() {
         val motion = PlayerTransition().apply { connected = true }
-        val background = Color(0xFF144A71)
-        val corners = PlayerCorners(70f, 44f, 0f, 54f)
+        val corners = mutableStateOf(PlayerCorners(70f, 44f, 0f, 54f))
+        val width = mutableStateOf(268.dp)
         ui.runOnUiThread {
             ui.activity.setContent {
-                Box(Modifier.fillMaxSize().background(background), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(268.dp, 220.dp).testTag("frame")) {
+                Box(Modifier.fillMaxSize().background(Color(0xFF144A71)), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width.value, 220.dp).testTag("frame")) {
                         Box(Modifier.fillMaxSize().onSizeChanged {
                             motion.bar = Rect(.2f * it.width, .66f * it.height, .8f * it.width, .84f * it.height)
-                        }.playerReveal(motion, corners, keepDock = true).background(Color.White))
+                        }.playerReveal(motion, corners.value, keepDock = true).background(Color.White))
                     }
                 }
             }
         }
         val frame = ui.onNodeWithTag("frame")
-        for (progress in listOf(.998f, 1f, .998f)) {
+        fun at(progress: Float): PixelMap {
             ui.runOnIdle { runBlocking { motion.progress.snapTo(progress) } }
             ui.waitForIdle()
-            val pixels = frame.captureToImage().toPixelMap()
-            val w = pixels.width - 1
-            val h = pixels.height - 1
-            assertEquals("round top left at $progress", background.red, pixels[14,14].red, .03f)
-            assertEquals("round top right at $progress", background.red, pixels[w-8,8].red, .03f)
-            assertEquals("round bottom left at $progress", background.red, pixels[8,h-8].red, .03f)
-            assertTrue("square bottom right at $progress", pixels[w-4,h-4].red > .98f)
-            // Test the unequal radii as well as the presence of a corner.
-            assertTrue("smaller top right at $progress", pixels[w-16,16].red > .98f)
-            assertTrue("solid centre at $progress", pixels[w/2,h/2].red > .98f)
-            if (progress == 1f) ui.captureDeviceFrame("system-corners", "connection")
+            return frame.captureToImage().toPixelMap()
         }
+        // An asymmetric physical outline must still round the moving frame.
+        val moving = at(.8f)
+        val rect = playerWindowAt(motion.bar, Size(moving.width.toFloat(), moving.height.toFloat()), .8f)
+        val x = rect.left.roundToInt() + 8
+        val y = rect.top.roundToInt() + 8
+        assertTrue("rounded reveal", moving[x, y].red < .15f)
+        assertTrue("solid content", moving[moving.width / 2, moving.height / 2].red > .98f)
+        ui.captureDeviceFrame("reveal-moving", "connection")
+        assertFullCoverage(at(.9999f), "last moving pixel")
+        val open = at(1f)
+        ui.captureDeviceFrame("reveal-open", "connection")
+        assertFullCoverage(open, "connected")
+        assertFullCoverage(at(.9999f), "first reverse pixel")
+        assertEquals(moving[x, y].red, at(.8f)[x, y].red, .02f)
+        assertFullCoverage(at(1f), "reopened")
+
+        // A resize or a late inset callback must not reinstate the mask.
+        ui.runOnIdle { width.value = 198.dp; corners.value = PlayerCorners.uniform(220f) }
+        ui.waitForIdle()
+        assertFullCoverage(frame.captureToImage().toPixelMap(), "resized")
+        ui.runOnIdle { corners.value = PlayerCorners.uniform(with(ui.density) { 8.dp.toPx() }) }
+        assertFullCoverage(at(1f), "fallback")
+    }
+
+    @Test fun slideAndInstantOpenAlsoCoverTheEntireWindow() {
+        val motion = PlayerTransition()
+        ui.runOnUiThread {
+            ui.activity.setContent {
+                Box(Modifier.fillMaxSize().background(Color.Blue), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(238.dp, 208.dp).testTag("slide")) {
+                        Box(Modifier.fillMaxSize().playerReveal(motion, PlayerCorners.uniform(72f)).background(Color.White))
+                    }
+                }
+            }
+        }
+        val frame = ui.onNodeWithTag("slide")
+        fun at(progress: Float): PixelMap {
+            ui.runOnIdle { runBlocking { motion.progress.snapTo(progress) } }
+            ui.waitForIdle()
+            return frame.captureToImage().toPixelMap()
+        }
+        assertFullCoverage(at(1f), "instant")
+        val mid = at(.6f)
+        val y = (mid.height * .4f).roundToInt() + 6
+        assertTrue(mid[6, y].red < .05f)
+        assertTrue(mid[mid.width / 2, y].red > .98f)
+        assertFullCoverage(at(.9999f), "last slide pixel")
+        assertFullCoverage(at(1f), "slide")
     }
 
     @Test fun theMovingWindowFeathersAllFourEdgesAndOnlyWhileMoving() {

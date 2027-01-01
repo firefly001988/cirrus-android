@@ -53,6 +53,8 @@ data class NewReleaseRef(
     val isSingle: Boolean,
 )
 
+const val COPYRIGHT_NOTICE = "因版权限制，暂时无法播放这首歌"
+
 @Immutable
 data class Track(
     val id: Long,
@@ -66,7 +68,10 @@ data class Track(
     /** `TrackItem.Subtitle`: `TitleTranslations` + `Alias`, joined with "; " and distinct. */
     val subtitle: String = "",
     val explicit: Boolean = false,
+    val copyrightUnavailable: Boolean = false,
 ) {
+    val vip: Boolean get() = fee == 1
+    val playable: Boolean get() = id > 0 && !copyrightUnavailable
     val artistsText: String get() = artists.joinToString(" / ") { it.name }.ifBlank { "未知表演者" }
     val albumName: String get() = album?.name.orEmpty()
     val cover: String get() = coverUrl.ifBlank { album?.coverUrl.orEmpty() }
@@ -90,7 +95,10 @@ data class PlaylistRef(
 )
 
 @Immutable
-data class PlaylistDetail(val playlist: PlaylistRef, val tracks: List<Track>)
+data class PlaylistDetail(val playlist: PlaylistRef, val tracks: List<Track>) {
+    // Compute with the loaded data on the repository dispatcher, before the first UI frame.
+    val durationMs = tracks.sumOf { it.durationMs }
+}
 
 @Immutable
 data class AlbumDetail(val album: AlbumRef, val tracks: List<Track>)
@@ -146,6 +154,12 @@ data class ChartRef(
 
 @Immutable
 data class HotSearch(val keyword: String, val score: Long = 0)
+
+internal fun parseSearchSuggestions(response: JSONObject): List<String> =
+    response.optJSONObject("result")?.objects("allMatch").orEmpty()
+        .mapNotNull { (it.opt("keyword") as? String)?.trim() }
+        .filter { it.isNotEmpty() && '\n' !in it && '\r' !in it }
+        .distinctBy { it.lowercase() }
 
 @Immutable
 data class LyricLine(
@@ -223,8 +237,45 @@ fun parseAlbum(o: JSONObject?, fallbackArtist: String = ""): AlbumRef? {
     )
 }
 
-fun parseTrack(o: JSONObject): Track? {
+/** Playlist/detail responses may carry a second, differently ordered array.
+ * Never assign another track's privileges by position when an ID is present. */
+internal fun JSONArray?.tracksWithPrivileges(
+    privileges: JSONArray? = null,
+    fallback: Map<Long, JSONObject> = emptyMap(),
+): List<Track> {
+    val songs = this ?: return emptyList()
+    val byId = privileges.byTrackId()
+    return buildList(songs.length()) {
+        for (index in 0 until songs.length()) {
+            val item = songs.optJSONObject(index) ?: continue
+            val id = item.optLong("id")
+            val positional = if (privileges?.length() == songs.length()) {
+                privileges.optJSONObject(index)?.takeIf { it.optLong("id") == 0L }
+            } else null
+            parseTrack(item, byId[id] ?: positional ?: fallback[id])?.let(::add)
+        }
+    }
+}
+
+internal fun JSONArray?.byTrackId(): Map<Long, JSONObject> {
+    val array = this ?: return emptyMap()
+    return buildMap(array.length()) {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optLong("id")
+            if (id > 0) put(id, item)
+        }
+    }
+}
+
+fun parseTrack(o: JSONObject, privilege: JSONObject? = null): Track? {
     val id = o.optLong("id").takeIf { it > 0 } ?: return null
+    val rights = privilege ?: o.optJSONObject("privilege")
+    // Cirrus TrackPermission.st = -200. A zero playback bitrate alone can
+    // also mean a membership or album purchase is required.
+    val unavailable = rights?.optInt("st") == -200 || o.optInt("st") == -200 ||
+        (o.optJSONObject("noCopyrightRcmd") != null && rights?.optBoolean("cs") != true &&
+            (rights?.optInt("pl") ?: 0) <= 0)
     val artists = parseArtists(o.optJSONArray("ar") ?: o.optJSONArray("artists"))
     val album = parseAlbum(o.optJSONObject("al") ?: o.optJSONObject("album"), artists.joinToString(" / ") { it.name })
     val aliasArray = o.optJSONArray("alias") ?: o.optJSONArray("alia")
@@ -242,7 +293,8 @@ fun parseTrack(o: JSONObject): Track? {
         album = album,
         coverUrl = (o.nstr("picUrl") ?: album?.coverUrl ?: "").asHttps(),
         durationMs = duration,
-        fee = o.optInt("fee"),
+        fee = o.optInt("fee", rights?.optInt("fee") ?: 0),
+        copyrightUnavailable = unavailable,
         alias = aliasArray?.optString(0).orEmpty().takeUnless { it == "null" } ?: "",
         subtitle = subtitle,
         explicit = (mark and 0xFF0000L) == 0x140000L || o.optBoolean("explicit", false),

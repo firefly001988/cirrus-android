@@ -152,6 +152,7 @@ fun SettingsScreen(vm: CirrusViewModel) {
         PageHeaderBar(
             title = "设置",
             parallaxY = parallax,
+            listState = listState,
             modifier = Modifier.align(Alignment.TopCenter),
         )
     }
@@ -698,20 +699,6 @@ private fun PlaybackSettingsSection(vm: CirrusViewModel, showInfo: (String, Stri
             },
         )
         SettingsCard(
-            title = "优先使用 AMLL 歌词",
-            glyph = Glyphs.SlideText,
-            description = "按歌曲 ID 查询，未收录时使用网易云歌词。",
-            control = { label ->
-                SettingsToggle(label = label, checked = vm.preferAmll, onCheckedChange = vm::updatePreferAmll)
-            },
-        )
-        SettingsCard(
-            title = "AMLL 词库与镜像",
-            glyph = Glyphs.Cloud,
-            description = vm.amllMirror?.name ?: vm.fastestAmllMirror?.let { "自动选择 · ${it.name}" } ?: "自动选择",
-            control = { SettingsButton("管理镜像", onClick = { manageAmll = true }) },
-        )
-        SettingsCard(
             title = "逐字歌词样式",
             titleAction = {
                 FluentIconButton(
@@ -729,6 +716,46 @@ private fun PlaybackSettingsSection(vm: CirrusViewModel, showInfo: (String, Stri
                     options = LyricStyle.entries.map { it.name to it.label },
                     enabled = vm.wordHighlighting && !vm.batterySaver,
                     onSelect = { vm.updateLyricStyle(LyricStyle.valueOf(it)) },
+                )
+            },
+        )
+        SettingsCard(
+            title = "逐字歌词不同步时",
+            glyph = Glyphs.ArrowSync,
+            description = "开启时自动校正时间，关闭时整首使用普通歌词。",
+            control = { label ->
+                SettingsToggle(
+                    label = label,
+                    checked = vm.autoAdaptLyricTiming,
+                    onCheckedChange = vm::updateAutoAdaptLyricTiming,
+                    onLabel = "自动适配",
+                    offLabel = "整首回退",
+                )
+            },
+        )
+        SettingsCard(
+            title = "优先使用 AMLL 歌词",
+            glyph = Glyphs.SlideText,
+            description = "按歌曲 ID 查询，未收录时使用网易云歌词。",
+            control = { label ->
+                SettingsToggle(label = label, checked = vm.preferAmll, onCheckedChange = vm::updatePreferAmll)
+            },
+        )
+        SettingsCard(
+            title = "AMLL 词库与镜像",
+            glyph = Glyphs.Cloud,
+            description = vm.amllMirror?.name ?: vm.fastestAmllMirror?.let { "自动选择 · ${it.name}" } ?: "自动选择",
+            control = { SettingsButton("管理镜像", onClick = { manageAmll = true }) },
+        )
+        SettingsCard(
+            title = "保留上次启动的歌单",
+            glyph = Glyphs.AppsList,
+            description = "恢复队列、当前歌曲和进度，不自动播放。",
+            control = { label ->
+                SettingsToggle(
+                    label = label,
+                    checked = vm.playbackResume.enabled,
+                    onCheckedChange = vm.playbackResume::setRememberQueue,
                 )
             },
         )
@@ -836,6 +863,7 @@ private val OPEN_SOURCE_PROJECTS = listOf(
     "Kotlin/kotlinx.coroutines",
     "androidx/androidx",
     "androidx/media",
+    "xiph/flac",
     "coil-kt/coil",
     "square/okhttp",
     "zxing/zxing",

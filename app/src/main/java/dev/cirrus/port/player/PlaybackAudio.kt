@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.audiofx.Equalizer
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -19,8 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -28,7 +26,7 @@ import kotlin.math.roundToInt
 @Immutable
 internal data class OutputChoice(val id: Int, val name: String)
 
-/** Native Android equalizers expose their own centre frequencies and millibel limits. */
+/** Frequency labels in Hz, gains and limits in millibels. */
 internal data class TonePanel(
     val frequenciesHz: List<Int>,
     val gains: List<Int>,
@@ -61,6 +59,7 @@ private val systemRoute = OutputChoice(0, "系统默认")
 internal class PlaybackAudio(context: Context) {
     private val prefs = context.getSharedPreferences("cirrus_audio", Context.MODE_PRIVATE)
     private val audio = context.getSystemService(AudioManager::class.java)
+    internal val restarts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var player: ExoPlayer? = null
     private var lastAudible = prefs.getInt("before_mute", 50)
     var volume by mutableIntStateOf(prefs.getInt("volume", 100).coerceIn(0, 100))
@@ -75,7 +74,6 @@ internal class PlaybackAudio(context: Context) {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshOutputs()
     }
     private val playerEvents = object : Player.Listener {
-        override fun onAudioSessionIdChanged(audioSessionId: Int) = updateSession(audioSessionId)
         override fun onVolumeChanged(value: Float) {
             volume = (value * 100f).roundToInt().coerceIn(0, 100)
         }
@@ -87,9 +85,17 @@ internal class PlaybackAudio(context: Context) {
         player = exo
         exo.volume = volume / 100f
         exo.addListener(playerEvents)
-        updateSession(exo.audioSessionId)
         audio?.registerAudioDeviceCallback(devicesChanged, Handler(Looper.getMainLooper()))
         refreshOutputs()
+    }
+
+    // The controller estimates progress between session updates. The local
+    // sink's player can be stalled while that estimate still advances.
+    fun playingPosition(trackId: Long?): Long? {
+        val exo = player ?: return null
+        if (trackId == null || exo.applicationLooper != Looper.myLooper() ||
+            exo.currentMediaItem?.mediaId?.toLongOrNull() != trackId || !exo.isPlaying) return null
+        return exo.currentPosition.coerceAtLeast(0L)
     }
 
     fun detach() {
@@ -99,7 +105,7 @@ internal class PlaybackAudio(context: Context) {
         outputId = 0
         deviceMap = emptyMap()
         devices = listOf(systemRoute)
-        updateSession(0)
+        hidePanel()
     }
 
     fun changeVolume(percent: Int, save: Boolean = true) {
@@ -150,135 +156,120 @@ internal class PlaybackAudio(context: Context) {
         devices = listOf(systemRoute) + choices.map { it.second }
     }
 
-    // All effect construction, binder calls and release are serialized off the UI thread.
-    // This engine is never attached to the global session (id 0).
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
-    private val worker = Dispatchers.IO.limitedParallelism(1)
-    private var audioSession = 0
-    private var effect: Equalizer? = null // accessed on worker only
-    private var generation = 0
-    private var observing = false
+    // The audio renderer consumes immutable curves; only the UI thread mutates
+    // the editor and the saved custom preset. A drag never writes preferences.
+    @Volatile private var rendererGains = neutralCurve
+    private var custom = neutralCurve
+    private val handler = Handler(Looper.getMainLooper())
+    private var dirty = false
+    private val writeSettings = Runnable { saveSettings() }
     var tones by mutableStateOf<TonePanel?>(null)
         private set
-    var loading by mutableStateOf(false)
-        private set
+    val loading: Boolean get() = tones == null
 
-    private fun updateSession(id: Int) {
-        val next = id.coerceAtLeast(0)
-        if (next == audioSession) return
-        generation++
-        audioSession = next
-        tones = null
-        loading = false
-        scope.launch { withContext(worker) { releaseEffect() } }
-        if (observing || prefs.getInt("preset", TonePanel.OFF) != TonePanel.OFF) loadTones()
-    }
-
-    fun showPanel() {
-        observing = true
-        refreshOutputs()
-        loadTones()
-    }
-
-    fun hidePanel() { observing = false }
-
-    private fun releaseEffect() {
-        runCatching { effect?.release() }
-        effect = null
-    }
-
-    private fun loadTones() {
-        val session = audioSession
-        if (session <= 0 || tones != null || loading) return
-        loading = true
-        effectCommand {
-            releaseEffect()
-            val eq = Equalizer(0, session)
-            effect = eq
-            check(eq.hasControl())
-            val limits = eq.bandLevelRange
-            val count = eq.numberOfBands.toInt()
-            check(count > 0 && limits.size >= 2 && limits[0] < limits[1])
-            val panel = TonePanel(
-                frequenciesHz = List(count) { eq.getCenterFreq(it.toShort()) / 1000 },
-                gains = List(count) { 0 },
-                minimum = limits[0].toInt(), maximum = limits[1].toInt(),
-                presets = List(eq.numberOfPresets.toInt()) { eq.getPresetName(it.toShort()).orEmpty().ifBlank { "预设 ${it + 1}" } },
-                selection = TonePanel.OFF,
-            )
-            applyPreset(eq, panel, prefs.getInt("preset", TonePanel.OFF))
+    init {
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            val saved = withContext(Dispatchers.IO) {
+                val bands = prefs.all.mapNotNull { (name, level) ->
+                    val frequency = name.removePrefix("custom_").toIntOrNull()
+                    if (name.startsWith("custom_") && frequency != null && frequency > 0 && level is Int) {
+                        frequency to level.coerceIn(-1500, 1500)
+                    } else null
+                }
+                // Migrate device-specific centre frequencies by closest octave.
+                val curve = EQ_FREQUENCIES.map { hz ->
+                    bands.minByOrNull { (previous, _) ->
+                        kotlin.math.abs(kotlin.math.ln(previous.toDouble() / hz))
+                    }?.second ?: 0
+                }
+                prefs.getInt("preset", TonePanel.OFF) to curve
+            }
+            custom = saved.second
+            val panel = panelFor(saved.first)
+            rendererGains = panel.gains
+            tones = panel
         }
+    }
+
+    fun newProcessor(progress: OutputProgress?) = ToneAudioProcessor(progress) { rendererGains }
+
+    fun showPanel() = refreshOutputs()
+
+    fun hidePanel() {
+        tones?.let { rendererGains = it.gains }
+        saveSettings()
+    }
+
+    private fun panelFor(index: Int): TonePanel {
+        val selection = index.takeIf { it in tonePresets.indices || it == TonePanel.CUSTOM } ?: TonePanel.OFF
+        return TonePanel(
+            EQ_FREQUENCIES,
+            when (selection) {
+                TonePanel.OFF -> neutralCurve
+                TonePanel.CUSTOM -> custom
+                else -> tonePresets[selection].second
+            },
+            -1500, 1500, tonePresets.map { it.first }, selection,
+        )
     }
 
     fun selectPreset(index: Int) {
-        val layout = tones ?: return
-        effectCommand {
-            val next = applyPreset(requireNotNull(effect), layout, index)
-            prefs.edit().putInt("preset", next.selection).apply()
-            next
-        }
+        if (tones == null) return
+        applyPanel(panelFor(index))
     }
 
-    private fun applyPreset(eq: Equalizer, layout: TonePanel, requested: Int): TonePanel {
-        val selection = when {
-            requested in layout.presets.indices -> {
-                eq.usePreset(requested.toShort())
-                requested
-            }
-            requested == TonePanel.CUSTOM -> {
-                layout.frequenciesHz.forEachIndexed { index, hz ->
-                    val value = prefs.getInt("custom_$hz", 0).coerceIn(layout.minimum, layout.maximum)
-                    eq.setBandLevel(index.toShort(), value.toShort())
-                }
-                TonePanel.CUSTOM
-            }
-            else -> TonePanel.OFF
+    fun previewBand(index: Int, level: Int?) {
+        val panel = tones ?: return
+        if (index !in panel.gains.indices) return
+        rendererGains = if (level == null) panel.gains else panel.gains.toMutableList().also {
+            it[index] = level.coerceIn(panel.minimum, panel.maximum)
         }
-        check(eq.setEnabled(selection != TonePanel.OFF) == 0)
-        val levels = layout.gains.indices.map { if (selection == TonePanel.OFF) 0 else eq.getBandLevel(it.toShort()).toInt() }
-        return layout.copy(selection = selection, gains = levels)
     }
 
     fun changeBand(index: Int, value: Float) {
         val current = tones ?: return
         if (index !in current.gains.indices || !value.isFinite()) return
         val level = bandLevel(value, current.minimum, current.maximum)
-        val updated = current.gains.toMutableList().also { it[index] = level }
-        val next = current.copy(selection = TonePanel.CUSTOM, gains = updated)
-        tones = next
-        effectCommand {
-            val eq = requireNotNull(effect)
-            // Copy the current curve when editing a preset. An untouched band
-            // must not jump to a previous custom value or to zero.
-            if (current.selection != TonePanel.CUSTOM) {
-                updated.forEachIndexed { i, gain -> eq.setBandLevel(i.toShort(), gain.toShort()) }
-                check(eq.setEnabled(true) == 0)
-            } else eq.setBandLevel(index.toShort(), level.toShort())
-            val edit = prefs.edit().putInt("preset", TonePanel.CUSTOM)
-            updated.forEachIndexed { i, gain -> edit.putInt("custom_${current.frequenciesHz[i]}", gain) }
-            edit.apply()
-            next
+        if (current.gains[index] == level) {
+            rendererGains = current.gains
+            return
         }
+        custom = current.gains.toMutableList().also { it[index] = level }
+        applyPanel(current.copy(selection = TonePanel.CUSTOM, gains = custom))
     }
 
-    private fun effectCommand(command: () -> TonePanel) {
-        val ticket = ++generation
-        scope.launch {
-            val panel = withContext(worker) {
-                try {
-                    command()
-                } catch (_: RuntimeException) {
-                    // Some output paths have no equalizer or lose effect control
-                    // during a route change. Keep volume and routing available.
-                    releaseEffect()
-                    null
-                }
-            }
-            if (ticket == generation) {
-                tones = panel
-                loading = false
-            }
-        }
+    private fun applyPanel(panel: TonePanel) {
+        rendererGains = panel.gains
+        if (tones == panel) return
+        tones = panel
+        dirty = true
+        handler.removeCallbacks(writeSettings)
+        handler.postDelayed(writeSettings, 220)
+    }
+
+    private fun saveSettings() {
+        if (!dirty) return
+        val panel = tones ?: return
+        dirty = false
+        handler.removeCallbacks(writeSettings)
+        val edit = prefs.edit().putInt("preset", panel.selection)
+        custom.forEachIndexed { i, value -> edit.putInt("custom_${EQ_FREQUENCIES[i]}", value) }
+        edit.apply()
     }
 }
+
+// Keep the familiar Android five-band order, millibel units and preset IDs
+// across output route and audio session changes.
+private val neutralCurve = List(EQ_FREQUENCIES.size) { 0 }
+private val tonePresets = listOf(
+    "常规" to listOf(300, 0, 0, 0, 300),
+    "古典" to listOf(500, 300, -200, 400, 400),
+    "舞曲" to listOf(600, 0, 200, 400, 100),
+    "平直" to neutralCurve,
+    "民谣" to listOf(300, 0, 0, 200, -100),
+    "重金属" to listOf(400, 100, 900, 300, 0),
+    "嘻哈" to listOf(500, 300, 0, 100, 300),
+    "爵士" to listOf(400, 200, -200, 200, 500),
+    "流行" to listOf(-100, 200, 500, 100, -200),
+    "摇滚" to listOf(500, 300, -100, 300, 500),
+)

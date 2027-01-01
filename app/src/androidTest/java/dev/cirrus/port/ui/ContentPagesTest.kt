@@ -37,6 +37,9 @@ import dev.cirrus.port.data.PlaylistDetail
 import dev.cirrus.port.data.PlaylistRef
 import dev.cirrus.port.data.Track
 import dev.cirrus.port.data.UserProfile
+import dev.cirrus.port.data.parseSearchSuggestions
+import kotlinx.coroutines.CompletableDeferred
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -95,7 +98,7 @@ class ContentPagesTest {
         val depth = model.backStack.size
         try {
             model.prefs.edit().remove("search_history").apply()
-            render { SearchScreen(model) { listOf(HotSearch("Cloud Atlas"), HotSearch("Clouds"), HotSearch("Morning")) } }
+            render { SearchScreen(model, suggest = { emptyList() }) { listOf(HotSearch("Cloud Atlas"), HotSearch("Clouds"), HotSearch("Morning")) } }
             val field = ui.onNode(hasSetTextAction())
             field.performClick()
             ui.onNode(isPopup()).assertDoesNotExist()
@@ -134,6 +137,90 @@ class ContentPagesTest {
                 while (model.backStack.size > depth) model.back()
             }
         }
+    }
+
+    @Test fun remoteKeywordsIgnoreMissingOrNonTextFields() {
+        val response = JSONObject("""{"result":{"allMatch":[{"keyword":" Blue "},{"keyword":"blue"},
+            {"keyword":null},{"other":"ignored"},{"keyword":42},{"keyword":"  "},{"keyword":"晴空"}]}}""")
+        assertEquals(listOf("Blue", "晴空"), parseSearchSuggestions(response))
+        assertTrue(parseSearchSuggestions(JSONObject()).isEmpty())
+    }
+
+    @Test fun remoteSuggestionsDebounceRejectStalePrefixesAndSubmitOnlyTheChosenKeyword() {
+        val model = ui.runOnIdle { vm }
+        val history = model.prefs.getString("search_history", null)
+        val depth = model.backStack.size
+        val requested = mutableListOf<String>()
+        val pending = CompletableDeferred<List<String>>()
+        val field = ui.onNode(hasSetTextAction())
+        fun row(label: String) = ui.onNode(hasText(label) and hasAnyAncestor(isPopup()))
+        try {
+            model.prefs.edit().remove("search_history").apply()
+            render {
+                SearchScreen(model, suggest = { keyword ->
+                    requested += keyword
+                    if (keyword == "ci") pending.await() else listOf("Cirrus Studio", "Cirrus Radio", "cirrus studio")
+                }) { emptyList() }
+            }
+            field.performClick()
+            ui.mainClock.autoAdvance = false
+            field.performTextReplacement("c")
+            ui.mainClock.advanceTimeBy(250)
+            field.performTextReplacement("ci")
+            ui.mainClock.advanceTimeBy(320)
+            assertTrue(requested.isEmpty())
+            ui.mainClock.advanceTimeBy(300)
+            assertEquals(listOf("ci"), requested)
+            field.performTextReplacement("cir")
+            ui.mainClock.advanceTimeBy(900)
+            pending.complete(listOf("Stale prefix"))
+            ui.mainClock.advanceTimeBy(250)
+            ui.mainClock.autoAdvance = true
+            row("Stale prefix").assertDoesNotExist()
+            row("Cirrus Radio").assertIsDisplayed()
+            row("cirrus studio").assertDoesNotExist()
+            field.performKeyInput { pressKey(Key.DirectionDown) }
+            row("Cirrus Studio").assertIsSelected()
+            field.assertTextEquals("Cirrus Studio")
+            frame("search-online-keyboard")
+            field.performKeyInput { pressKey(Key.Escape) }
+            field.assertIsFocused().assertTextEquals("cir")
+            assertEquals(listOf("ci", "cir"), requested)
+            assertNull(model.prefs.getString("search_history", null))
+            field.performKeyInput { pressKey(Key.DirectionDown) }
+            frame("search-online-reopened")
+            row("Cirrus Radio").performTouchInput { click() }
+            ui.runOnIdle {
+                assertEquals(Route.SearchResults("Cirrus Radio"), model.backStack.last())
+                assertEquals("Cirrus Radio", model.prefs.getString("search_history", null))
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            pending.cancel()
+            ui.runOnUiThread {
+                model.prefs.edit().putString("search_history", history).apply()
+                while (model.backStack.size > depth) model.back()
+            }
+        }
+    }
+
+    @Test fun emptyAndFailedSuggestionsKeepTheEditorUsable() {
+        val model = ui.runOnIdle { vm }
+        render {
+            SearchScreen(model, suggest = { if (it == "Cloud") throw java.io.IOException() else emptyList() }) {
+                listOf(HotSearch("Cloud Atlas"))
+            }
+        }
+        val field = ui.onNode(hasSetTextAction())
+        field.performClick().performTextReplacement("Cloud")
+        frame("search-no-network")
+        ui.onNode(hasText("Cloud Atlas") and hasAnyAncestor(isPopup())).assertIsDisplayed()
+        field.performTextReplacement("zz-empty-probe")
+        ui.mainClock.advanceTimeBy(950)
+        ui.onNodeWithText("暂无搜索建议").assertIsDisplayed()
+        ui.onNodeWithContentDescription("清除搜索内容").performClick()
+        ui.onNodeWithText("暂无搜索建议").assertDoesNotExist()
+        field.assertIsFocused()
     }
 
     @Test fun libraryLoadingShowsOneProgressBarAndLeavesBothTabsUsable() {

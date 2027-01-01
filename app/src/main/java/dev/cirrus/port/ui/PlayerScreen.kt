@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -102,6 +103,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -118,6 +120,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import dev.cirrus.port.CirrusViewModel
@@ -549,6 +552,29 @@ private fun WidePlayer(
 // Core column: artwork footer, transport and the Cover / Lyrics / Queue segmented control
 // ---------------------------------------------------------------------------------------------
 
+internal data class CoreSpacing(val padding: Dp, val transport: Dp) {
+    // The title's top/bottom padding and the space above the tab strip
+    // change along with the transport when a tall phone shows the cover.
+    fun heightPx(density: Density): Int = with(density) {
+        2 * padding.roundToPx() + (padding - 8.dp).coerceAtLeast(0.dp).roundToPx() + transport.roundToPx()
+    }
+}
+
+private fun coreSpacing(level: Int) = when (level) {
+    2 -> CoreSpacing(2.dp, 52.dp)
+    1 -> CoreSpacing(8.dp, 76.dp)
+    else -> CoreSpacing(16.dp, 92.dp)
+}
+
+@Composable
+private fun animatedCoreSpacing(level: Int): CoreSpacing {
+    val target = coreSpacing(level)
+    val spec = tween<Dp>(LAYOUT_IMPLICIT_MS, easing = PlayerOpenEase)
+    val padding by animateDpAsState(target.padding, spec, label = "corePadding")
+    val transport by animateDpAsState(target.transport, spec, label = "transportHeight")
+    return CoreSpacing(padding, transport)
+}
+
 @Composable
 internal fun PlayerCore(
     vm: CirrusViewModel,
@@ -557,12 +583,10 @@ internal fun PlayerCore(
     modifier: Modifier = Modifier,
     streamLabel: String = vm.playback.streamLabelFor(track.id),
     artworkInset: Dp = 0.dp,
+    spacing: CoreSpacing = animatedCoreSpacing(densityLevel),
 ) {
     val playback = vm.playback
-    val rowPadding by animateDpAsState(
-        when (densityLevel) { 2 -> 2.dp; 1 -> 8.dp; else -> 16.dp },
-        tween(LAYOUT_IMPLICIT_MS, easing = PlayerOpenEase), label = "corePadding",
-    )
+    val rowPadding = spacing.padding
     Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = artworkInset, top = rowPadding, bottom = (rowPadding - 8.dp).coerceAtLeast(0.dp)),
@@ -594,7 +618,7 @@ internal fun PlayerCore(
         PlayerTimeline(vm, track, onPreview = { preview = it }, compact = densityLevel == 2) {
             PlaybackTimes(mediaTime(preview ?: playback.positionMs), mediaTime(duration), streamLabel)
         }
-        PlayerTransport(vm, densityLevel)
+        PlayerTransport(vm, densityLevel, spacing.transport)
         Box(
             modifier = Modifier.fillMaxWidth().padding(top = rowPadding),
             contentAlignment = Alignment.Center,
@@ -690,6 +714,7 @@ private fun PlayerTrackInfo(vm: CirrusViewModel, track: Track, modifier: Modifie
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (shown.vip) VipBadge(onArtwork = true)
                 if (shown.explicit) {
                     Spacer(Modifier.width(4.dp))
                     CirrusIcon(Glyphs.Explicit, size = 20.dp, tint = PlayerIconTertiary)
@@ -731,6 +756,7 @@ internal fun PlayerTimeline(
     mini: MiniTimelineGeometry? = null,
     interactive: Boolean = true,
     onPreview: (Long?) -> Unit = {},
+    heldPosition: Long? = null,
     compact: Boolean = false,
     readout: (@Composable () -> Unit)? = null,
 ) {
@@ -749,7 +775,8 @@ internal fun PlayerTimeline(
     val targetRatio = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     // Direct manipulation owns the fill during a drag. Recreate the idle
     // spring at the committed position so release never flashes the old time.
-    val shownRatio = if (dragging) dragRatio else key(track.id, length) {
+    val shownRatio = if (heldPosition != null) (heldPosition.toFloat() / duration).coerceIn(0f, 1f)
+    else if (dragging) dragRatio else key(track.id, length) {
         animateFloatAsState(
             targetValue = targetRatio,
             animationSpec = spring(dampingRatio = 0.85f, stiffness = 700f),
@@ -768,7 +795,7 @@ internal fun PlayerTimeline(
     // In the resting mini bar, the thin line is decorative. Let taps there open the player.
     // Keep the hit target mounted during a drag even if the pointer temporarily leaves the bar.
     val input = if (interactive || dragging) {
-        val seekPosition = if (dragging) (dragRatio * duration).toLong() else playback.positionMs
+        val seekPosition = heldPosition ?: if (dragging) (dragRatio * duration).toLong() else playback.positionMs
         Modifier
             .fluentRangeInput(
                 "播放进度", "${mediaTime(seekPosition)} / ${mediaTime(length)}",
@@ -892,12 +919,8 @@ private fun Density.timeRowLift(expansion: Float): Float =
     TIME_ROW_GAP.toPx() * expansion.coerceIn(0f, 1f)
 
 @Composable
-private fun PlayerTransport(vm: CirrusViewModel, densityLevel: Int, modifier: Modifier = Modifier) {
+private fun PlayerTransport(vm: CirrusViewModel, densityLevel: Int, transportHeight: Dp, modifier: Modifier = Modifier) {
     val playback = vm.playback
-    val transportHeight by animateDpAsState(
-        when (densityLevel) { 2 -> 52.dp; 1 -> 76.dp; else -> 92.dp },
-        tween(LAYOUT_IMPLICIT_MS, easing = PlayerOpenEase), label = "transportHeight",
-    )
     Row(
         modifier = modifier.fillMaxWidth().height(transportHeight),
         verticalAlignment = Alignment.CenterVertically,
@@ -1038,14 +1061,18 @@ private fun PlayerSegmented(mode: PlayerViewMode, onSelect: (PlayerViewMode) -> 
 
 @Composable
 private fun PlayerRightPane(vm: CirrusViewModel, mode: PlayerViewMode, slidePx: Int, modifier: Modifier = Modifier) {
+    val end = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -slidePx else slidePx
     AnimatedContent(
         targetState = mode,
         transitionSpec = {
-            val distance = { _: Int -> slidePx }
-            (slideInHorizontally(animationSpec = tween(durationMillis = 400, easing = PanelModeEasing), initialOffsetX = distance) +
-                fadeIn(animationSpec = tween(durationMillis = 400, easing = PanelModeEasing))) togetherWith
-                (slideOutHorizontally(animationSpec = tween(durationMillis = 400, easing = PanelModeEasing), targetOffsetX = distance) +
-                    fadeOut(animationSpec = tween(durationMillis = if (initialState == PlayerViewMode.Queue) 300 else 400, easing = PanelModeEasing)))
+            // Queue is the last tab. Move both panes in the same direction,
+            // reversing the path when returning to the lyrics.
+            val offset = if (targetState == PlayerViewMode.Queue) end else -end
+            val exitMs = if (initialState == PlayerViewMode.Queue) 300 else 400
+            (slideInHorizontally(tween(400, easing = PanelModeEasing)) { offset } +
+                fadeIn(tween(400, easing = PanelModeEasing))) togetherWith
+                (slideOutHorizontally(tween(400, easing = PanelModeEasing)) { -offset } +
+                    fadeOut(tween(exitMs, easing = PanelModeEasing)))
         },
         modifier = modifier,
         label = "playerRightPane",
@@ -1103,9 +1130,11 @@ private fun PlayerQueuePane(vm: CirrusViewModel, modifier: Modifier = Modifier) 
     val primary = PlayerWhite
     val secondary = Color(0xC5FFFFFF)
     val playback = vm.playback
-    val queue = playback.queue
+    // SnapshotStateList.toList() shares the immutable snapshot. Avoid copying
+    // the entire queue into the first frame of the tab switch.
+    val queue = playback.queue.toList()
     val start = (playback.currentIndex + 1).coerceIn(0, queue.size)
-    val upcoming = if (start >= queue.size) emptyList() else queue.subList(start, queue.size).toList()
+    val upcoming = queue.subList(start, queue.size)
     val source = vm.playbackSource
     Column(modifier) {
         if (source != null) {
@@ -1128,11 +1157,15 @@ private fun PlayerQueuePane(vm: CirrusViewModel, modifier: Modifier = Modifier) 
             MotionColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(end = 16.dp),
+                // The pane owns the entire slide and fade, including its source card.
+                animateItems = false,
+                trackCovers = upcoming,
             ) {
                 itemsIndexed(upcoming, key = { index, track -> "${track.id}_$index" }) { index, track ->
                     TrackRow(
                         onNavigate = vm::push,
                         track = track,
+                        listIndex = index,
                         onClick = { playback.playAt(start + index) },
                         onMore = { anchor -> vm.openTrackMenu(track, anchor, fromPlayer = true) },
                         showMoreButton = false,
@@ -1251,6 +1284,10 @@ private fun PhonePlayer(vm: CirrusViewModel, track: Track, maxWidth: Dp, maxHeig
         maxHeight < 760.dp || stacked -> 1
         else -> 0
     }
+    val spacing = animatedCoreSpacing(densityLevel)
+    val stackedSpacing = coreSpacing(if (maxHeight < 520.dp) 2 else 1)
+    val artInset = (art + lerpDp(12.dp, 14.dp, centered)) * below
+    val stackedInset = if (short) 0.dp else stackedArt + 12.dp
     val slidePx = with(LocalDensity.current) { 150.dp.roundToPx() }
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = if (short) 4.dp else 6.dp),
@@ -1261,7 +1298,6 @@ private fun PhonePlayer(vm: CirrusViewModel, track: Track, maxWidth: Dp, maxHeig
         // Keep one cover and one transport composition. On short phones the
         // cover docks beside the title to free space for lyrics and queue rows.
         Box(Modifier.fillMaxWidth()) {
-            val gap = lerpDp(12.dp, 14.dp, centered)
             ExpandedArtwork(
                 vm, track,
                 Modifier.offset(x = ((maxWidth - 32.dp - art) / 2) * (1f - dock), y = 2.dp * dock)
@@ -1269,15 +1305,28 @@ private fun PhonePlayer(vm: CirrusViewModel, track: Track, maxWidth: Dp, maxHeig
             )
             PlayerCore(
                 vm, track, densityLevel,
-                Modifier.padding(top = (art + gap) * below).playerControls(followCover = true),
-                artworkInset = inset,
+                Modifier.padding(top = artInset).playerControls(followCover = true),
+                artworkInset = inset, spacing = spacing,
             )
         }
-        Box(Modifier.fillMaxWidth().weight(1f - centered * 0.5f).padding(top = 2.dp).playerControls(followCover = true)) {
+        // Pin the queue to its final baseline while the cover changes the
+        // space above it. Clip to the free area so rows never cover controls.
+        val paneWeight = 1f - centered * .5f
+        Box(Modifier.fillMaxWidth().weight(paneWeight).playerControls(followCover = true)) {
             if (stacked || centered < 1f) {
+                val anchor = if (paneMode != PlayerViewMode.Queue) Modifier else Modifier.clipToBounds()
+                    .layout { child, constraints ->
+                        val height = constraints.maxHeight
+                        val free = (height / paneWeight).roundToInt()
+                        val artDelta = artInset.roundToPx() - stackedInset.roundToPx()
+                        val controlsDelta = spacing.heightPx(this) - stackedSpacing.heightPx(this)
+                        val targetHeight = (free + artDelta + controlsDelta).coerceAtLeast(0)
+                        val pane = child.measure(Constraints.fixed(constraints.maxWidth, targetHeight))
+                        layout(pane.width, height) { pane.place(0, height - targetHeight) }
+                    }
                 PlayerRightPane(
                     vm, paneMode, slidePx,
-                    Modifier.fillMaxSize().graphicsLayer {
+                    Modifier.fillMaxSize().then(anchor).padding(top = 2.dp).graphicsLayer {
                         translationX = centered * slidePx
                         alpha = paneOpacity
                     },

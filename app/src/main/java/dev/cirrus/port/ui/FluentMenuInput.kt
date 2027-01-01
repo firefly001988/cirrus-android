@@ -26,22 +26,23 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 
-private class ContextAnchor {
+internal class ContextAnchor {
     var position: LayoutCoordinates? = null
+    fun bounds(): Rect = position?.takeIf { it.isAttached }?.boundsInWindow() ?: Rect.Zero
 }
 
 /** Android mouse/trackpad and hardware keyboard equivalents of a long press. */
 @Composable
-internal fun Modifier.contextMenuInput(open: ((Rect) -> Unit)?): Modifier {
+internal fun Modifier.contextMenuInput(open: ((Rect) -> Unit)?, row: ContextAnchor? = null): Modifier {
     if (open == null) return this
-    val anchor = remember { ContextAnchor() }
+    val anchor = row ?: remember { ContextAnchor() }
     val latest = rememberUpdatedState(open)
-    return onGloballyPositioned { anchor.position = it }
+    return onPlaced { anchor.position = it }
         .onPreviewKeyEvent { event ->
             if (event.key != Key.Menu && !(event.key == Key.F10 && event.isShiftPressed)) {
                 return@onPreviewKeyEvent false

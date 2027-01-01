@@ -153,6 +153,17 @@ internal fun PlaylistHeading(
     }
 }
 
+// A header occupies one slot per section. The first row of the created
+// section is a button and has no artwork. Read live extents only on lookup.
+internal fun PlaylistLibrary.quickCover(slot: Int, createdRows: Int, collectedRows: Int): String {
+    val collectedStart = createdRows + 2
+    return when {
+        slot in 2..createdRows -> created.getOrNull(slot - 2)?.coverUrl
+        slot in collectedStart until collectedStart + collectedRows -> collected.getOrNull(slot - collectedStart)?.coverUrl
+        else -> null
+    }.orEmpty()
+}
+
 @Composable
 internal fun QuickPlaylistSections(
     vm: CirrusViewModel,
@@ -168,8 +179,17 @@ internal fun QuickPlaylistSections(
     val state = rememberLazyListState()
     val created = rememberPlaylistReveal(owner, createdOpen, state, 37.dp)
     val collected = rememberPlaylistReveal(owner, collectedOpen, state, 37.dp)
+    val pixels = with(LocalDensity.current) { 32.dp.roundToPx() }
+    val covers = remember(library, pixels, created, collected) {
+        ArtworkFeed(library.created.size + library.collected.size + 3, pixels, crop = true) { slot ->
+            library.quickCover(
+                slot, ceil(created.extent(library.created.size + 1)).toInt(),
+                ceil(collected.extent(library.collected.size)).toInt(),
+            )
+        }
+    }
     MotionColumn(
-        Modifier.fillMaxSize(), state = state, refreshKey = vm.playlistRevision,
+        Modifier.fillMaxSize(), state = state, refreshKey = vm.playlistRevision, artwork = covers,
         contentPadding = PaddingValues(start = 6.dp, end = 10.dp, bottom = 16.dp),
     ) {
         item("created-heading") {
@@ -213,11 +233,12 @@ internal fun QuickPlaylistSections(
 @Composable
 private fun QuickPlaylistRow(playlist: PlaylistRef, onOpen: (PlaylistRef) -> Unit) {
     QuickPlaylistRow(playlist.name, { onOpen(playlist) }) { artwork ->
-        CirrusImage(
+        ListArtwork(
             playlist.coverUrl, null,
             artwork,
             ContentScale.Crop,
             placeholderRes = if (playlist.specialType == 300) R.drawable.menu_shared_playlist else R.drawable.menu_playlist,
+            side = 32.dp, itemKey = playlist.id,
         )
     }
 }

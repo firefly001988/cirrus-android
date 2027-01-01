@@ -113,7 +113,7 @@ class AmllTtmlTest {
         val native = listOf(LyricLine(0, "NetEase"))
         val enhanced = listOf(LyricLine(1, "AMLL", fragments = listOf(LyricFragment(1, 100, "AMLL"))))
         val loader = LyricLoader(
-            netease = { _, _ -> native },
+            netease = { _, _ -> LoadedLyrics(native, LyricSource.NETEASE) },
             amll = { id, _ ->
                 queries++
                 when (id) {
@@ -143,12 +143,31 @@ class AmllTtmlTest {
         val line = LyricLine(0, "Example", durationMs = 800)
         val timed = line.copy(fragments = listOf(LyricFragment(0L, 800L, line.text)))
         val lyrics = LyricLoader(
-            netease = { id, _ -> if (id == 1L) listOf(timed) else throw IOException() },
+            netease = { id, _ -> if (id == 1L) LoadedLyrics(listOf(timed), LyricSource.NETEASE) else throw IOException() },
             amll = { _, _ -> listOf(line) },
         )
         assertEquals(LoadedLyrics(listOf(timed), LyricSource.NETEASE), lyrics.load(1, 800, true))
         assertEquals(LoadedLyrics(listOf(line), LyricSource.AMLL), lyrics.load(2, 800, true))
-        assertNull(LyricLoader({ _, _ -> emptyList() }, { _, _ -> emptyList() }).load(3, 800, true))
+        assertNull(LyricLoader({ _, _ -> LoadedLyrics(emptyList(), LyricSource.NETEASE) }, { _, _ -> emptyList() }).load(3, 800, true))
+    }
+
+    @Test fun switchingTimingPolicyKeepsTheCachedResponseAndSourcePriority() = runBlocking {
+        val plain = listOf(LyricLine(1000, "A"))
+        val words = listOf(LyricLine(1030, "A", fragments = listOf(LyricFragment(1030, 800, "A"))))
+        var calls = 0
+        val loader = LyricLoader(
+            netease = { _, _ -> calls++; LoadedLyrics(words, LyricSource.NETEASE, plain) },
+            amll = { id, _ -> if (id == 1L) plain else words },
+        )
+        val native = checkNotNull(loader.load(1, 3000L, true))
+        assertEquals(LyricSource.NETEASE, native.source)
+        assertSame(words, native.linesFor(true))
+        assertSame(plain, loader.load(1, 3000L, true)?.linesFor(false))
+        assertSame(words, loader.load(1, 3000L, true)?.linesFor(true))
+        val amll = checkNotNull(loader.load(2, 3000L, true))
+        assertEquals(LyricSource.AMLL, amll.source)
+        assertSame(words, amll.linesFor(false))
+        assertEquals(1, calls)
     }
 
     @Test fun cancellationCannotTriggerFallbackForThePreviousSong() {

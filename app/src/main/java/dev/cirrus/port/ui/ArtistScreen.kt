@@ -348,12 +348,15 @@ private fun ArtistHeader(
     Box(
         modifier.offset(y = PAGE_HEADER_TOP)
             .width(width).height(rowTop + actionHeight + actionInset * lift)
-            .graphicsLayer {
+            .translatedHeader {
                 val scroll = if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset else travel
                 // Only compensate the distance still scrolled. A fast return to
                 // the top must not carry the compact actions over Play All.
-                translationY = -scroll.coerceIn(0, travel) * (1f - progress)
-            },
+                -scroll.coerceIn(0, travel) * (1f - progress)
+            }
+            // On wide screens the fully expanded action row shares its
+            // sides with the list's Play All button.
+            .then(if (narrow || collapsed || progress > 0f) Modifier.headerInput(list) else Modifier),
     ) {
         if (acrylic > 0f) AcrylicSurface(
             modifier = Modifier.matchParentSize().graphicsLayer { alpha = acrylic },
@@ -438,6 +441,7 @@ private fun ArtistReleases(vm: CirrusViewModel, albums: List<AlbumRef>, side: Dp
     var pending by remember(albums) { mutableIntStateOf(-1) }
     MotionRow(
         state = list,
+        posters = posterFeed(albums, side) { it.coverUrl },
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.onPreviewKeyEvent { event ->
             if (event.isAltPressed || event.isCtrlPressed || event.isMetaPressed) return@onPreviewKeyEvent false
@@ -544,7 +548,10 @@ private fun ArtistInfo(
             SectionHeader("相似表演者")
             if (needsLogin) {
                 FluentButton("登录后查看", { vm.showLogin = true }, compact = true, minHeight = 32.dp)
-            } else MotionRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            } else MotionRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                posters = posterFeed(similar, if (width < 420.dp) 96.dp else 112.dp) { it.avatarUrl },
+            ) {
                 items(similar, key = { it.id }) { other ->
                     MediaCard(
                         title = other.name, subtitle = "", imageUrl = other.avatarUrl,

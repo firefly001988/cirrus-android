@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import dev.cirrus.port.CirrusViewModel
 import dev.cirrus.port.data.PlaylistRef
+import dev.cirrus.port.data.Track
 import dev.cirrus.port.PlaybackSource
 import dev.cirrus.port.Route
 import dev.cirrus.port.TrackMenuRequest
@@ -249,7 +250,7 @@ private fun buildMenuNodes(
 ): List<MenuNode> {
     val track = request.track
     return buildList {
-        if (!request.fromPlayer) {
+        if (!request.fromPlayer && track.playable) {
             add(
                 MenuAction(MenuGlyph.Play, "播放", onClick = {
                     dismiss { vm.playTracks(listOf(track)) }
@@ -464,7 +465,11 @@ internal fun TrackContextMenu(
             return max(minPx, widest).coerceAtMost(maxPx.coerceAtLeast(1f)).roundToInt()
         }
 
-        val headerW = rowPadStart + iconSizePx + iconGapPx + textWidthPx(track.name, headerStyle) + padEndPx
+        val badgeWidth = if (track.vip) {
+            textWidthPx("VIP", headerStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .3.sp)) +
+                with(density) { 11.dp.toPx() }
+        } else 0f
+        val headerW = rowPadStart + iconSizePx + iconGapPx + textWidthPx(track.name, headerStyle) + badgeWidth + padEndPx
         val mainWidthPx = max(
             cardWidthPx(nodes, TrackMenuMinWidth, TrackMenuMaxWidth),
             headerW.roundToInt().coerceAtMost(with(density) { TrackMenuMaxWidth.toPx() }.roundToInt())
@@ -499,7 +504,7 @@ internal fun TrackContextMenu(
                 TrackMenuCard(
                     width = mainWidth,
                     scrollState = mainScroll,
-                    header = track.name,
+                    header = track,
                     nodes = nodes,
                     openSubKey = renderedSubKey,
                     active = ready && !closingSub && openSubKey == null,
@@ -591,7 +596,7 @@ private fun TrackMenuCard(
     modifier: Modifier = Modifier,
     width: Dp,
     scrollState: ScrollState = rememberScrollState(),
-    header: String?,
+    header: Track?,
     nodes: List<MenuNode>,
     openSubKey: String?,
     active: Boolean,
@@ -690,14 +695,18 @@ private fun menuTextStyle(sizeDp: Float, lineHeightDp: Float, weight: FontWeight
 }
 
 @Composable
-private fun TrackMenuHeaderRow(text: String) {
+private fun TrackMenuHeaderRow(track: Track) {
     val p = menuPalette()
     val style = menuTextStyle(13f, 18f, FontWeight.Normal, p.headerText)
-    Box(
+    Row(
         modifier = Modifier.fillMaxWidth().height(TrackMenuRowHeight).padding(start = 40.dp, end = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = text, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = track.name, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (track.vip) VipBadge(onArtwork = LocalMenuAmbient.current.playerDark, muted = track.copyrightUnavailable)
     }
 }
 
